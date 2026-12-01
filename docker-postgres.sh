@@ -1,6 +1,6 @@
-docker pull postgres:14
-# docker run --name local-postgres-reactandgo -e POSTGRES_PASSWORD=sven1 -e POSTGRES_USER=sven1 -e POSTGRES_DB=reactandgo -p 5432:5432 -d postgres:14
-docker run --name local-postgres-reactandgo -e POSTGRES_PASSWORD=sven1 -e POSTGRES_USER=sven1 -e POSTGRES_DB=reactandgo --network=host -d postgres:14
+docker pull postgres:19
+# docker run --name local-postgres-reactandgo -e POSTGRES_PASSWORD=sven1 -e POSTGRES_USER=sven1 -e POSTGRES_DB=reactandgo -p 5432:5432 -d postgres:19
+docker run --name local-postgres-reactandgo -e POSTGRES_PASSWORD=sven1 -e POSTGRES_USER=sven1 -e POSTGRES_DB=reactandgo --network=host -d postgres:19
 
 # docker start local-postgres-reactandgo
 # docker stop local-postgres-reactandgo
