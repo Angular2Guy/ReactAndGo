@@ -49,10 +49,7 @@ type GasStationImport struct {
 }
 
 func UpdateGasStations(gasStations *[]GasStationImport) {
-	gasStationImportMap := make(map[string]GasStationImport)
-	for _, value := range *gasStations {
-		gasStationImportMap[value.Uuid] = value
-	}
+	gasStationImportMap := createGasStationImportMap(gasStations)
 	fmt.Printf("GasStations found: %v\n", len(gasStationImportMap))
 	gasStationsUpdated := 0
 	var values []gsmodel.GasStation
@@ -83,8 +80,37 @@ func UpdateGasStations(gasStations *[]GasStationImport) {
 			tx.Save(&resultGs)
 		}
 		fmt.Printf("GasStations new: %v\n", len(gasStationImportMap))
+
+		gasStationsWithoutPricesNotInImport := gasStationsToCleanup(gasStations)
+		log.Printf("GasStations without prices and not in import: %v\n", len(gasStationsWithoutPricesNotInImport))
 		return nil
 	})
+}
+
+func gasStationsToCleanup(gasStations *[]GasStationImport) []gsmodel.GasStation {
+	var gasStationsWithoutPrices []gsmodel.GasStation
+	var gasStationsWithoutPricesNotInImport []gsmodel.GasStation
+	err := database.DB.Model(&gsmodel.GasStation{}).Not("id in (?)", database.DB.Model(&gsmodel.GasPrice{}).Select("stid").Where("stid is not null")).Find(&gasStationsWithoutPrices).Error
+	if err != nil {
+		log.Printf("Error finding gas stations without prices: %v", err)
+	} else {
+		gasStationsMap := createGasStationImportMap(gasStations)
+		for _, gasStation := range gasStationsWithoutPrices {
+			if _, found := gasStationsMap[gasStation.ID]; !found {
+				gasStationsWithoutPricesNotInImport = append(gasStationsWithoutPricesNotInImport, gasStation)
+			}
+		}
+		log.Printf("GasStations without prices: %v\n", len(gasStationsWithoutPrices))
+	}
+	return gasStationsWithoutPricesNotInImport
+}
+
+func createGasStationImportMap(gasStations *[]GasStationImport) map[string]GasStationImport {
+	gasStationImportMap := make(map[string]GasStationImport)
+	for _, value := range *gasStations {
+		gasStationImportMap[value.Uuid] = value
+	}
+	return gasStationImportMap
 }
 
 func UpdatePrice(gasStationPrices *[]GasStationPrices) {
