@@ -35,6 +35,7 @@ var start = time.Now()
 var embeddedFiles embed.FS
 
 func init() {
+	log.SetOutput(os.Stdout)
 	config.LoadEnvVariables()
 	database.ConnectToDB()
 	dbmigrate.MigrateDB()

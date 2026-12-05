@@ -109,6 +109,7 @@ func Start() {
 	*/
 
 	//gasstation.CalcCountyTimeSlots()
+	//gsclient.UpdateGasStations(nil)
 
 	scheduler, err := gocron.NewScheduler(gocron.WithLocation(time.UTC))
 	if err != nil {

@@ -49,8 +49,12 @@ type GasStationImport struct {
 }
 
 func UpdateGasStations(gasStations *[]GasStationImport) {
+	if gasStations == nil {
+		log.Printf("UpdateGasStations: gasStations is nil")
+		return
+	}
 	gasStationImportMap := createGasStationImportMap(gasStations)
-	fmt.Printf("GasStations found: %v\n", len(gasStationImportMap))
+	log.Printf("GasStations found: %v\n", len(gasStationImportMap))
 	gasStationsUpdated := 0
 	var values []gsmodel.GasStation
 	database.DB.Transaction(func(tx *gorm.DB) error {
@@ -74,17 +78,16 @@ func UpdateGasStations(gasStations *[]GasStationImport) {
 			// returns error will stop future batches
 			return nil
 		})
-		fmt.Printf("GasStations updated: %v\n", gasStationsUpdated)
+		log.Printf("GasStations updated: %v\n", gasStationsUpdated)
 		for _, value := range gasStationImportMap {
 			resultGs := createNewGasStation(value)
 			tx.Save(&resultGs)
 		}
-		fmt.Printf("GasStations new: %v\n", len(gasStationImportMap))
-
-		gasStationsWithoutPricesNotInImport := gasStationsToCleanup(gasStations)
-		log.Printf("GasStations without prices and not in import: %v\n", len(gasStationsWithoutPricesNotInImport))
+		log.Printf("GasStations new: %v\n", len(gasStationImportMap))
 		return nil
 	})
+	gasStationsWithoutPricesNotInImport := gasStationsToCleanup(gasStations)
+	log.Printf("GasStations without prices and not in import: %v\n", len(gasStationsWithoutPricesNotInImport))
 }
 
 func gasStationsToCleanup(gasStations *[]GasStationImport) []gsmodel.GasStation {
