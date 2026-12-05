@@ -119,7 +119,7 @@ func UpdateGsPrices1(c *gin.Context) {
 }
 
 func UpdateGsPrices(latitude float64, longitude float64, radiusKM float64, apikey string) error {
-	fmt.Printf("Price requested Latitude: %f Longitude: %f radiusKM:: %f\n", latitude, longitude, radiusKM)
+	log.Printf("Price requested Latitude: %f Longitude: %f radiusKM:: %f\n", latitude, longitude, radiusKM)
 	var queryUrl = fmt.Sprintf("https://creativecommons.tankerkoenig.de/json/list.php?lat=%f&lng=%f&rad=%f&sort=dist&type=all&apikey=%v", latitude, longitude, radiusKM, strings.TrimSpace(apikey))
 	//log.Printf("Url: %v", queryUrl)
 	client := http.Client{
@@ -149,7 +149,7 @@ func UpdateGsPrices(latitude float64, longitude float64, radiusKM float64, apike
 	for _, value := range stationPricesMap {
 		gasPriceUpdates = append(gasPriceUpdates, value)
 	}
-	fmt.Printf("Number of Price updates: %v\n", len(gasPriceUpdates))
+	log.Printf("Number of Price updates: %v\n", len(gasPriceUpdates))
 	gasstation.UpdatePrice(&gasPriceUpdates)
 	/*
 		body, err := ioutil.ReadAll(response.Body)
@@ -164,7 +164,7 @@ func UpdateGsPrices(latitude float64, longitude float64, radiusKM float64, apike
 	*/
 	/*
 		result, _ := json.Marshal(myGsResponse)
-		fmt.Printf("Json: %v\n", string(result))
+		log.Printf("Json: %v\n", string(result))
 	*/
 	return nil
 }

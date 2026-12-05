@@ -14,7 +14,6 @@ package messaging
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"math/rand"
 	"os"
@@ -45,24 +44,24 @@ var randSource = rand.NewSource(time.Now().UnixNano())
 var gasPriceMsgHandler mqtt.MessageHandler = func(client mqtt.Client, msg mqtt.Message) {
 	//fmt.Printf("Message: %s received on topic: %s size: %d\n", msg.Payload(), msg.Topic(), len(msg.Payload()))
 	startTime := time.Now()
-	fmt.Printf("Message received on topic: %s size: %d\n", msg.Topic(), len(msg.Payload()))
+	log.Printf("Message received on topic: %s size: %d\n", msg.Topic(), len(msg.Payload()))
 	ptr := msg.Payload()
 	HandlePriceUpdate(&ptr, msg.Topic())
-	fmt.Printf("Message processed in: %v on topic: %s size: %d\n", time.Since(startTime), msg.Topic(), len(msg.Payload()))
+	log.Printf("Message processed in: %v on topic: %s size: %d\n", time.Since(startTime), msg.Topic(), len(msg.Payload()))
 }
 
 var messagePubHandler mqtt.MessageHandler = func(client mqtt.Client, msg mqtt.Message) {
-	fmt.Printf("Message %s received on topic %s\n", msg.Payload(), msg.Topic())
+	log.Printf("Message %s received on topic %s\n", msg.Payload(), msg.Topic())
 }
 
 var connectHandler mqtt.OnConnectHandler = func(client mqtt.Client) {
-	fmt.Println("Connected")
+	log.Println("Connected")
 	msgGasPriceTopic := os.Getenv("MSG_GAS_PRICE_TOPIC")
 	subscribeToTopic(msgGasPriceTopic)
 }
 
 var connectionLostHandler mqtt.ConnectionLostHandler = func(client mqtt.Client, err error) {
-	fmt.Printf("Connection Lost: %s\n", err.Error())
+	log.Printf("Connection Lost: %s\n", err.Error())
 	client.Disconnect(0)
 }
 
