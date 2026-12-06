@@ -93,7 +93,9 @@ func UpdateGasStations(gasStations *[]GasStationImport) {
 func gasStationsToCleanup(gasStations *[]GasStationImport) []gsmodel.GasStation {
 	var gasStationsWithoutPrices []gsmodel.GasStation
 	var gasStationsWithoutPricesNotInImport []gsmodel.GasStation
-	err := database.DB.Model(&gsmodel.GasStation{}).Not("id in (?)", database.DB.Model(&gsmodel.GasPrice{}).Select("stid").Where("stid is not null")).Find(&gasStationsWithoutPrices).Error
+	err := database.DB.Model(&gsmodel.GasStation{}).
+		Where("NOT EXISTS (SELECT 1 FROM gas_station_information_history h WHERE h.stid = gas_station.id)").
+		Find(&gasStationsWithoutPrices).Error
 	if err != nil {
 		log.Printf("Error finding gas stations without prices: %v", err)
 	} else {
