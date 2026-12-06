@@ -66,12 +66,14 @@ func UpdateGasStations(c *gin.Context) {
 	response, err := http.Get(url)
 	if err != nil {
 		log.Printf("Request failed: %v\n", url)
+		return
 	}
 	defer response.Body.Close()
 	reader := csv.NewReader(response.Body)
 	rows, err := reader.ReadAll()
 	if err != nil {
 		log.Println("Cannot read request body:", err)
+		return
 	}
 	gasStationImports := convertCsvToGasStationImports(&rows)
 	log.Printf("Result: %v\n", len(gasStationImports))
@@ -93,17 +95,17 @@ func convertCsvToGasStationImports(rows *[][]string) []gasstation.GasStationImpo
 		//log.Default().Printf("Date: %v", strings.TrimSpace(row[9]))
 		firstActive, _ := time.Parse("2006-01-02 15:04:05-07", strings.TrimSpace(row[9]))
 		//log.Default().Printf("GoDate: %v", firstActive.UTC())
-		gsImport := gasstation.GasStationImport{Uuid: row[0],
-			StationName:      row[1],
-			Brand:            row[2],
-			Street:           row[3],
-			HouseNumber:      row[4],
-			PostCode:         row[5],
-			City:             row[6],
+		gsImport := gasstation.GasStationImport{Uuid: strings.TrimSpace(row[0]),
+			StationName:      strings.TrimSpace(row[1]),
+			Brand:            strings.TrimSpace(row[2]),
+			Street:           strings.TrimSpace(row[3]),
+			HouseNumber:      strings.TrimSpace(row[4]),
+			PostCode:         strings.TrimSpace(row[5]),
+			City:             strings.TrimSpace(row[6]),
 			Latitude:         lat,
 			Longitude:        lng,
 			FirstActive:      firstActive,
-			OpeningTimesJson: row[10],
+			OpeningTimesJson: strings.TrimSpace(row[10]),
 		}
 		result = append(result, gsImport)
 	}

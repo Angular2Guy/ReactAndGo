@@ -49,8 +49,8 @@ type GasStationImport struct {
 }
 
 func UpdateGasStations(gasStations *[]GasStationImport) {
-	if gasStations == nil {
-		log.Printf("UpdateGasStations: gasStations is nil")
+	if gasStations == nil || len(*gasStations) == 0 {
+		log.Printf("gasStations is nil or empty")
 		return
 	}
 	gasStationImportMap := createGasStationImportMap(gasStations)
@@ -86,32 +86,65 @@ func UpdateGasStations(gasStations *[]GasStationImport) {
 		log.Printf("GasStations new: %v\n", len(gasStationImportMap))
 		return nil
 	})
-	gasStationsWithoutPricesNotInImport := gasStationsToCleanup(gasStations)
-	log.Printf("GasStations without prices and not in import: %v\n", len(gasStationsWithoutPricesNotInImport))
+	deletedGasStations := gasStationsCleanup(gasStations)
+	log.Printf("Deleted gas stations without prices and not in import: %v\n", deletedGasStations)
 }
 
-func gasStationsToCleanup(gasStations *[]GasStationImport) []gsmodel.GasStation {
+func gasStationsCleanup(gasStations *[]GasStationImport) int64 {
 	var gasStationsWithoutPrices []gsmodel.GasStation
 	var gasStationsWithoutPricesNotInImport []gsmodel.GasStation
-	err := database.DB.Model(&gsmodel.GasStation{}).
-		Where("NOT EXISTS (SELECT 1 FROM gas_station_information_history h WHERE h.stid = gas_station.id)").
-		Find(&gasStationsWithoutPrices).Error
-	if err != nil {
-		log.Printf("Error finding gas stations without prices: %v", err)
-	} else {
+	var deletedCount int64 = 0
+	if gasStations == nil || len(*gasStations) == 0 {
+		log.Printf("gasStations is nil or empty")
+		return deletedCount
+	}
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		gasStationTable := resolveTableName(tx, &gsmodel.GasStation{})
+		gasPriceTable := resolveTableName(tx, &gsmodel.GasPrice{})
+		notExists := fmt.Sprintf("NOT EXISTS (SELECT 1 FROM %s h WHERE h.stid = %s.id)",
+			tx.Statement.Quote(gasPriceTable), tx.Statement.Quote(gasStationTable))
+		err := tx.Model(&gsmodel.GasStation{}).
+			Where(notExists).
+			Find(&gasStationsWithoutPrices).Error
+		if err != nil {
+			return err
+		}
+		log.Printf("GasStations without prices: %v\n", len(gasStationsWithoutPrices))
 		gasStationsMap := createGasStationImportMap(gasStations)
 		for _, gasStation := range gasStationsWithoutPrices {
 			if _, found := gasStationsMap[gasStation.ID]; !found {
 				gasStationsWithoutPricesNotInImport = append(gasStationsWithoutPricesNotInImport, gasStation)
 			}
 		}
-		log.Printf("GasStations without prices: %v\n", len(gasStationsWithoutPrices))
+		log.Printf("GasStations without prices and not in import: %v\n", len(gasStationsWithoutPricesNotInImport))
+		if len(gasStationsWithoutPricesNotInImport) > 0 {
+			if err = tx.Delete(gasStationsWithoutPricesNotInImport).Error; err != nil {
+				return err
+			}
+			deletedCount = tx.RowsAffected
+		}
+		return nil
+	})
+	if err != nil {
+		log.Printf("Error cleaning up gas stations: %v", err)
+		return deletedCount
 	}
-	return gasStationsWithoutPricesNotInImport
+	return deletedCount
+}
+
+func resolveTableName(db *gorm.DB, model interface{}) string {
+	stmt := &gorm.Statement{DB: db}
+	if err := stmt.Parse(model); err != nil {
+		return ""
+	}
+	return stmt.Schema.Table
 }
 
 func createGasStationImportMap(gasStations *[]GasStationImport) map[string]GasStationImport {
 	gasStationImportMap := make(map[string]GasStationImport)
+	if gasStations == nil || len(*gasStations) == 0 {
+		return gasStationImportMap
+	}
 	for _, value := range *gasStations {
 		gasStationImportMap[value.Uuid] = value
 	}
