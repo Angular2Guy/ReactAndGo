@@ -69,13 +69,21 @@ func UpdateGasStations(c *gin.Context) {
 		return
 	}
 	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		log.Printf("Request failed with status: %v\n", response.Status)
+		return
+	}
 	reader := csv.NewReader(response.Body)
 	rows, err := reader.ReadAll()
 	if err != nil {
 		log.Println("Cannot read request body:", err)
 		return
 	}
-	gasStationImports := convertCsvToGasStationImports(&rows)
+	gasStationImports, err := convertCsvToGasStationImports(&rows)
+	if err != nil {
+		log.Printf("Cannot parse gas station import: %v\n", err)
+		return
+	}
 	log.Printf("Result: %v\n", len(gasStationImports))
 	//log.Default().Fatalf("Result: GasStationImport {\nUuid: %v\nStationName: %v\nBrand: %v\nStreet: %v\nHouseNumber: %v\nPostCode: %v\nCity: %v\nLatitude: %v\nLongitude: %v\nFirstActive: %v\nOpeningTimesJson: %v\n",
 	//	gasStationImports[0].Uuid, gasStationImports[0].StationName, gasStationImports[0].Brand, gasStationImports[0].Street, gasStationImports[0].HouseNumber, gasStationImports[0].PostCode, gasStationImports[0].City,
@@ -83,12 +91,15 @@ func UpdateGasStations(c *gin.Context) {
 	gasstation.UpdateGasStations(&gasStationImports)
 }
 
-func convertCsvToGasStationImports(rows *[][]string) []gasstation.GasStationImport {
+func convertCsvToGasStationImports(rows *[][]string) ([]gasstation.GasStationImport, error) {
 	var result []gasstation.GasStationImport
-	for _, row := range *rows {
+	for rowIndex, row := range *rows {
 		//ignore header
-		if strings.ToLower(row[0]) == "uuid" {
+		if len(row) > 0 && strings.ToLower(strings.TrimSpace(row[0])) == "uuid" {
 			continue
+		}
+		if len(row) < 11 {
+			return nil, fmt.Errorf("row %d has %d columns, expected at least 11", rowIndex, len(row))
 		}
 		lat, _ := strconv.ParseFloat(row[7], 64)
 		lng, _ := strconv.ParseFloat(row[8], 64)
@@ -109,7 +120,7 @@ func convertCsvToGasStationImports(rows *[][]string) []gasstation.GasStationImpo
 		}
 		result = append(result, gsImport)
 	}
-	return result
+	return result, nil
 }
 
 func UpdateGsPrices1(c *gin.Context) {

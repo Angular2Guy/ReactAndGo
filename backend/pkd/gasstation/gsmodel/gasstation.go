@@ -38,7 +38,7 @@ type GasStation struct {
 	OtJson                  string
 	StationInImport         time.Time
 	FirstActive             time.Time
-	GasPrices               []GasPrice
+	GasPrices               []GasPrice `gorm:"foreignKey:GasStationID;references:ID"`
 }
 
 type MyGasStation interface {

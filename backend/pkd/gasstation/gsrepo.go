@@ -57,18 +57,21 @@ func UpdateGasStations(gasStations *[]GasStationImport) {
 	log.Printf("GasStations found: %v\n", len(gasStationImportMap))
 	gasStationsUpdated := 0
 	var values []gsmodel.GasStation
-	database.DB.Transaction(func(tx *gorm.DB) error {
-		tx.FindInBatches(&values, 1000, func(tx *gorm.DB, batch int) error {
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		err := tx.FindInBatches(&values, 1000, func(tx *gorm.DB, batch int) error {
 			var newResults []gsmodel.GasStation
 			for _, result := range values {
-				if strings.TrimSpace(result.OtJson) != strings.TrimSpace(gasStationImportMap[result.ID].OpeningTimesJson) {
-					result.OtJson = gasStationImportMap[result.ID].OpeningTimesJson
+				importGs, exists := gasStationImportMap[result.ID]
+				if exists && strings.TrimSpace(result.OtJson) != strings.TrimSpace(importGs.OpeningTimesJson) {
+					result.OtJson = importGs.OpeningTimesJson
 					newResults = append(newResults, result)
 				}
 				delete(gasStationImportMap, result.ID)
 			}
 			if len(newResults) > 0 {
-				tx.Save(&newResults)
+				if err := tx.Save(&newResults).Error; err != nil {
+					return err
+				}
 			}
 			gasStationsUpdated = gasStationsUpdated + len(newResults)
 			//tx.RowsAffected // number of records in this batch
@@ -77,15 +80,30 @@ func UpdateGasStations(gasStations *[]GasStationImport) {
 
 			// returns error will stop future batches
 			return nil
-		})
+		}).Error
+		if err != nil {
+			return err
+		}
 		log.Printf("GasStations updated: %v\n", gasStationsUpdated)
+		var resultGs []gsmodel.GasStation
+		i := 0
 		for _, value := range gasStationImportMap {
-			resultGs := createNewGasStation(value)
-			tx.Save(&resultGs)
+			resultGs = append(resultGs, createNewGasStation(value))
+			if (i+1)%1000 == 0 || i+1 == len(gasStationImportMap) {
+				if err := tx.Save(&resultGs).Error; err != nil {
+					return err
+				}
+				resultGs = nil
+			}
+			i++
 		}
 		log.Printf("GasStations new: %v\n", len(gasStationImportMap))
 		return nil
 	})
+	if err != nil {
+		log.Printf("Error updating gas stations: %v\n", err)
+		return
+	}
 	deletedGasStations := gasStationsCleanup(gasStations)
 	log.Printf("Deleted gas stations without prices and not in import: %v\n", deletedGasStations)
 }
@@ -118,16 +136,17 @@ func gasStationsCleanup(gasStations *[]GasStationImport) int64 {
 		}
 		log.Printf("GasStations without prices and not in import: %v\n", len(gasStationsWithoutPricesNotInImport))
 		if len(gasStationsWithoutPricesNotInImport) > 0 {
-			if err = tx.Delete(gasStationsWithoutPricesNotInImport).Error; err != nil {
-				return err
+			res := tx.Delete(&gasStationsWithoutPricesNotInImport)
+			if res.Error != nil {
+				return res.Error
 			}
-			deletedCount = tx.RowsAffected
+			deletedCount = res.RowsAffected
 		}
 		return nil
 	})
 	if err != nil {
 		log.Printf("Error cleaning up gas stations: %v", err)
-		return deletedCount
+		return 0
 	}
 	return deletedCount
 }
