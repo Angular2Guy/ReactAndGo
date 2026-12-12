@@ -65,7 +65,7 @@ func UpdateGasStations(c *gin.Context) {
 	//fmt.Printf("Url: %v\n", url)
 	response, err := http.Get(url)
 	if err != nil {
-		log.Printf("Request failed: %v\n", url)
+		log.Printf("Request failed: %v, %v\n", url, err)
 		return
 	}
 	defer response.Body.Close()
@@ -101,10 +101,19 @@ func convertCsvToGasStationImports(rows *[][]string) ([]gasstation.GasStationImp
 		if len(row) < 11 {
 			return nil, fmt.Errorf("row %d has %d columns, expected at least 11", rowIndex, len(row))
 		}
-		lat, _ := strconv.ParseFloat(row[7], 64)
-		lng, _ := strconv.ParseFloat(row[8], 64)
+		lat, err := strconv.ParseFloat(strings.TrimSpace(row[7]), 64)
+		if err != nil {
+			return nil, fmt.Errorf("row %d has an invalid latitude: %w", rowIndex, err)
+		}
+		lng, err := strconv.ParseFloat(strings.TrimSpace(row[8]), 64)
+		if err != nil {
+			return nil, fmt.Errorf("row %d has an invalid longitude: %w", rowIndex, err)
+		}
 		//log.Default().Printf("Date: %v", strings.TrimSpace(row[9]))
-		firstActive, _ := time.Parse("2006-01-02 15:04:05-07", strings.TrimSpace(row[9]))
+		firstActive, err := time.Parse("2006-01-02 15:04:05-07", strings.TrimSpace(row[9]))
+		if err != nil {
+			return nil, fmt.Errorf("row %d has an invalid firstActive date: %w", rowIndex, err)
+		}
 		//log.Default().Printf("GoDate: %v", firstActive.UTC())
 		gsImport := gasstation.GasStationImport{Uuid: strings.TrimSpace(row[0]),
 			StationName:      strings.TrimSpace(row[1]),

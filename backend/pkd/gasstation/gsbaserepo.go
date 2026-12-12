@@ -70,7 +70,9 @@ func resetDataMaps(stateDataMapRef *map[int]pcmodel.StateData, countyDataMap *ma
 
 func createPostCodeMaps() (map[int]pcmodel.PostCodeLocation, map[int]pcmodel.StateData, map[int]pcmodel.CountyData) {
 	var postcodeLocations []pcmodel.PostCodeLocation
-	database.DB.Preload("StateData").Preload("CountyData").Find(&postcodeLocations)
+	if err := database.DB.Preload("StateData").Preload("CountyData").Find(&postcodeLocations).Error; err != nil {
+		log.Printf("Error loading postcode locations: %v", err)
+	}
 	postCodePostCodeLocationMap := make(map[int]pcmodel.PostCodeLocation)
 	idStateDataMap := make(map[int]pcmodel.StateData)
 	idCountyDataMap := make(map[int]pcmodel.CountyData)
@@ -144,7 +146,7 @@ func findPricesByStids(stids *[]string, resultLimit int, timeframe TimeFrame, on
 	dateStr := fmt.Sprintf("%04d-%02d-%02d", myTimeFrame.Year(), myTimeFrame.Month(), myTimeFrame.Day())
 	//log.Printf("Cut off date: %v", dateStr)
 	chuncks := createInChunks(stids, true)
-	database.DB.Transaction(func(tx *gorm.DB) error {
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		for _, chunk := range chuncks {
 			var values []gsmodel.GasPrice
 			//log.Printf("Chunk: %v\n", chunk)
@@ -152,7 +154,9 @@ func findPricesByStids(stids *[]string, resultLimit int, timeframe TimeFrame, on
 			if resultLimit > 0 {
 				myQuery.Limit(resultLimit)
 			}
-			myQuery.Find(&values)
+			if err := myQuery.Find(&values).Error; err != nil {
+				return err
+			}
 			//log.Printf("%v", values)
 			var lastUpdates = values
 			if onlyLastUpdate {
@@ -163,6 +167,9 @@ func findPricesByStids(stids *[]string, resultLimit int, timeframe TimeFrame, on
 		}
 		return nil
 	})
+	if err != nil {
+		log.Printf("Error loading gas prices: %v", err)
+	}
 	return myGasPrices
 }
 
@@ -216,7 +223,10 @@ func createPostCodePriceMap(gasStationIDToGasPriceMap *map[string]gsmodel.GasPri
 	postcodeGasPriceMap := make(map[string]gsmodel.GasStation)
 	for _, gasStationIDChunk := range gasStationIDChunks {
 		var values []gsmodel.GasStation
-		database.DB.Where("ID IN ?", gasStationIDChunk).Find(&values)
+		if err := database.DB.Where("ID IN ?", gasStationIDChunk).Find(&values).Error; err != nil {
+			log.Printf("Error loading gas stations: %v", err)
+			continue
+		}
 		for _, myGasStation := range values {
 			postcodeGasPriceMap[myGasStation.PostCode] = myGasStation
 		}
@@ -237,7 +247,10 @@ func createPostcodePostcodeLocationMap(postcodeGasPriceMap *map[string]gsmodel.G
 	postcodeChunks := createChunks(&postcodes)
 	for _, myPostcode := range postcodeChunks {
 		var values []pcmodel.PostCodeLocation
-		database.DB.Where("post_code IN ?", myPostcode).Preload("StateData").Preload("CountyData").Find(&values)
+		if err := database.DB.Where("post_code IN ?", myPostcode).Preload("StateData").Preload("CountyData").Find(&values).Error; err != nil {
+			log.Printf("Error loading postcode locations: %v", err)
+			continue
+		}
 		//postcodeLocations = append(postcodeLocations, values...)
 		for _, myValue := range values {
 			postcodePostcodeLocationMap[int(myValue.PostCode)] = myValue
@@ -304,15 +317,22 @@ func updateCountyStatePrices(gasStationIDToGasPriceMap *map[string]gsmodel.GasPr
 			modifiedStatesMap[int(myPostcodeLocation.StateData.ID)] = myStateData
 		}
 	}
-	database.DB.Transaction(func(tx *gorm.DB) error {
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		for _, myStateData := range modifiedStatesMap {
-			tx.Save(myStateData)
+			if err := tx.Save(myStateData).Error; err != nil {
+				return err
+			}
 		}
 		for _, myCountyData := range modifiedCountiesMap {
-			tx.Save(myCountyData)
+			if err := tx.Save(myCountyData).Error; err != nil {
+				return err
+			}
 		}
 		return nil
 	})
+	if err != nil {
+		log.Printf("Error updating county and state prices: %v", err)
+	}
 	return len(postcodePostcodeLocationMap)
 }
 
@@ -345,14 +365,19 @@ func createChunks(ids *[]string) [][]string {
 func findByIds(ids *[]string) []gsmodel.GasStation {
 	var result []gsmodel.GasStation
 	chuncks := createChunks(ids)
-	database.DB.Transaction(func(tx *gorm.DB) error {
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		for _, chunk := range chuncks {
 			var values []gsmodel.GasStation
-			tx.Where("id in ?", chunk).Find(&values)
+			if err := tx.Where("id in ?", chunk).Find(&values).Error; err != nil {
+				return err
+			}
 			result = append(result, values...)
 		}
 		return nil
 	})
+	if err != nil {
+		log.Printf("Error loading gas stations: %v", err)
+	}
 	return result
 }
 

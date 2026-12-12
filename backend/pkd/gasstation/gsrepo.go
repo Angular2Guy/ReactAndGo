@@ -230,12 +230,17 @@ func handleMaps(stationPricesMap map[string]GasStationPrices, gasPriceUpdateMap 
 			log.Default().Printf("New GasStations: %v\n", len(stationPricesMap))
 		}
 	}
-	database.DB.Transaction(func(tx *gorm.DB) error {
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		for _, value := range gasPriceUpdateMap {
-			tx.Save(&value)
+			if err := tx.Save(&value).Error; err != nil {
+				return err
+			}
 		}
 		return nil
 	})
+	if err != nil {
+		log.Printf("Error updating prices: %v\n", err)
+	}
 	log.Printf("Prices updated: %v\n", len(gasPriceUpdateMap))
 	go sendNotifications(&gasPriceUpdateMap)
 	go updateCountyStatePrices(&gasPriceUpdateMap)
@@ -294,13 +299,15 @@ func ReCalcCountyStatePrices() {
 	//log.Printf("e5Count: %v, e10Count: %v, dieselCount: %v", e5Count, e10Count, dieselCount)
 	log.Printf("sums for postCodePostCodeLocationMap: %v", len(postCodeGasStationsMap))
 	//divide by station count and save
-	database.DB.Transaction(func(tx *gorm.DB) error {
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		for _, myStateData := range idStateDataMap {
 			if myStateData.GasStationNum > 0 {
 				myStateData.AvgDiesel /= float64(myStateData.GsNumDiesel)
 				myStateData.AvgE10 /= float64(myStateData.GsNumE10)
 				myStateData.AvgE5 /= float64(myStateData.GsNumE5)
-				tx.Save(&myStateData)
+				if err := tx.Save(&myStateData).Error; err != nil {
+					return err
+				}
 			}
 		}
 		for _, myCountyData := range idCountyDataMap {
@@ -308,11 +315,16 @@ func ReCalcCountyStatePrices() {
 				myCountyData.AvgDiesel /= float64(myCountyData.GsNumDiesel)
 				myCountyData.AvgE10 /= float64(myCountyData.GsNumE10)
 				myCountyData.AvgE5 /= float64(myCountyData.GsNumE5)
-				tx.Save(&myCountyData)
+				if err := tx.Save(&myCountyData).Error; err != nil {
+					return err
+				}
 			}
 		}
 		return nil
 	})
+	if err != nil {
+		log.Printf("Error saving county and state prices: %v\n", err)
+	}
 	myDuration := time.Since(myStart)
 	log.Printf("recalcCountyStatePrices finished for %v states and %v counties in %v.", len(idStateDataMap), len(idCountyDataMap), myDuration)
 }
@@ -439,10 +451,12 @@ func CalcCountyTimeSlots() {
 
 	postCodeTimeSliceBuckets := createCodeTimeSliceBuckets(postCodePostCodeLocationMap, postCodeGasStationsMap)
 	//log.Printf("postCodeTimeSliceBuckets: %v\n", len(postCodeGasStationsMap))
-	database.DB.Transaction(func(tx *gorm.DB) error {
-		tx.Unscoped().Where("1=1").Delete(&pcmodel.CountyTimeSlot{})
-		return nil
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		return tx.Unscoped().Where("1=1").Delete(&pcmodel.CountyTimeSlot{}).Error
 	})
+	if err != nil {
+		log.Printf("Error deleting county time slots: %v\n", err)
+	}
 	//log.Printf("idCountyDataMap: %v\n", len(idCountyDataMap))
 	//calc average changes in 10 min slots
 	for _, myCountyData := range idCountyDataMap {
@@ -450,12 +464,17 @@ func CalcCountyTimeSlots() {
 		timeSliceBuckets := createTimeSliceBuckets(myCountyData, postCodePostCodeLocationMap, postCodeTimeSliceBuckets)
 		//log.Printf("createTimeSliceBuckets: %v\n", len(timeSliceBuckets))
 		timeSlicesPriceSums := createTimeSlicesPriceSums(myCountyData, timeSliceBuckets)
-		database.DB.Transaction(func(tx *gorm.DB) error {
+		err := database.DB.Transaction(func(tx *gorm.DB) error {
 			for _, myCountyTimeSlots := range timeSlicesPriceSums {
-				tx.Save(&myCountyTimeSlots)
+				if err := tx.Save(&myCountyTimeSlots).Error; err != nil {
+					return err
+				}
 			}
 			return nil
 		})
+		if err != nil {
+			log.Printf("Error saving county time slots: %v\n", err)
+		}
 	}
 	//store changes in countytimeslots
 	myDuration := time.Since(myStart)
@@ -464,9 +483,11 @@ func CalcCountyTimeSlots() {
 
 func FindById(id string) gsmodel.GasStation {
 	var myGasStation gsmodel.GasStation
-	database.DB.Where("id = ?", id).Preload("GasPrices", func(db *gorm.DB) *gorm.DB {
+	if err := database.DB.Where("id = ?", id).Preload("GasPrices", func(db *gorm.DB) *gorm.DB {
 		return db.Order("date DESC").Limit(20)
-	}).First(&myGasStation)
+	}).First(&myGasStation).Error; err != nil {
+		log.Printf("Error loading gas station %v: %v\n", id, err)
+	}
 	return myGasStation
 }
 
@@ -478,20 +499,27 @@ func FindPricesByStids(stids *[]string, resultLimit int, timeframe TimeFrame, on
 func FindByPostCodes(postcodes []string) []gsmodel.GasStation {
 	chunks := createChunks(&postcodes)
 	var gasStations []gsmodel.GasStation
-	database.DB.Transaction(func(tx *gorm.DB) error {
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		for _, chunk := range chunks {
 			var myGasStations []gsmodel.GasStation
-			tx.Where("post_code IN ?", chunk).Find(&myGasStations)
+			if err := tx.Where("post_code IN ?", chunk).Find(&myGasStations).Error; err != nil {
+				return err
+			}
 			gasStations = append(gasStations, myGasStations...)
 		}
 		return nil
 	})
+	if err != nil {
+		log.Printf("Error loading gas stations by postcodes: %v\n", err)
+	}
 	return gasStations
 }
 
 func FindPricesByStid(stid string) []gsmodel.GasPrice {
 	var myGasPrice []gsmodel.GasPrice
-	database.DB.Where("stid = ?", stid).Order("date desc").Find(&myGasPrice)
+	if err := database.DB.Where("stid = ?", stid).Order("date desc").Find(&myGasPrice).Error; err != nil {
+		log.Printf("Error loading gas prices for %v: %v\n", stid, err)
+	}
 	return myGasPrice
 }
 
@@ -507,9 +535,11 @@ func FindBySearchPlace(searchPlace gsbody.SearchPlaceBody) []gsmodel.GasStation 
 	if len(strings.TrimSpace(searchPlace.StationName)) >= 2 {
 		query = query.Where("name LIKE ?", "%"+strings.TrimSpace(searchPlace.StationName)+"%")
 	}
-	query.Preload("GasPrices", func(db *gorm.DB) *gorm.DB {
+	if err := query.Preload("GasPrices", func(db *gorm.DB) *gorm.DB {
 		return db.Order("date DESC").Limit(50)
-	}).Find(&gasStations)
+	}).Find(&gasStations).Error; err != nil {
+		log.Printf("Error loading gas stations by search place: %v\n", err)
+	}
 	return gasStations
 }
 
@@ -522,9 +552,11 @@ func FindBySearchLocation(searchLocation gsbody.SearchLocation) []gsmodel.GasSta
 	minMax := calcMinMaxSquare(searchLocation.Longitude, searchLocation.Latitude, myRadius)
 	//fmt.Printf("WestLat: %v, WestLng: %v\n", westLat, westLng)
 	//fmt.Printf("MinLat: %v, MinLng: %v, MaxLat: %v, MaxLng: %v\n", minMax.MinLat, minMax.MinLng, minMax.MaxLat, minMax.MaxLng)
-	database.DB.Where("lat >= ? and lat <= ? and lng >= ? and lng <= ?", minMax.MinLat, minMax.MaxLat, minMax.MinLng, minMax.MaxLng).Preload("GasPrices", func(db *gorm.DB) *gorm.DB {
+	if err := database.DB.Where("lat >= ? and lat <= ? and lng >= ? and lng <= ?", minMax.MinLat, minMax.MaxLat, minMax.MinLng, minMax.MaxLng).Preload("GasPrices", func(db *gorm.DB) *gorm.DB {
 		return db.Order("date DESC").Limit(100)
-	}).Find(&gasStations)
+	}).Find(&gasStations).Error; err != nil {
+		log.Printf("Error loading gas stations by search location: %v\n", err)
+	}
 	//filter for stations in circle
 	filteredGasStations := []gsmodel.GasStation{}
 	for _, myGasStation := range gasStations {
@@ -541,12 +573,14 @@ func CleanupOldPrices() {
 	log.Printf("CleanupOldPrices started.")
 	myStart := time.Now()
 
-	database.DB.Transaction(func(tx *gorm.DB) error {
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		myTimeFrame := time.Now().Add(time.Hour * -1080)
 		dateStr := fmt.Sprintf("%04d-%02d-%02d", myTimeFrame.Year(), myTimeFrame.Month(), myTimeFrame.Day())
-		tx.Where("date < date(?) ", dateStr).Delete(&gsmodel.GasPrice{})
-		return nil
+		return tx.Where("date < date(?) ", dateStr).Delete(&gsmodel.GasPrice{}).Error
 	})
+	if err != nil {
+		log.Printf("Error deleting old prices: %v\n", err)
+	}
 
 	myDuration := time.Since(myStart)
 	log.Printf("CleanupOldPrices finished in %v.", myDuration)

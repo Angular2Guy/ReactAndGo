@@ -50,27 +50,35 @@ type plzContainer struct {
 
 func UpdatePostCodeCoordinates(fileName string) {
 	gzReader, file, err := createReader(fileName)
-	defer gzReader.Close()
-	defer file.Close()
-
 	if err != nil {
 		return
 	}
+	defer gzReader.Close()
+	defer file.Close()
 
 	jsonDecoder := json.NewDecoder(gzReader)
 	plzContainerNumber := 0
 	result := []postcode.PostCodeData{}
 
-	jsonDecoder.Token()
+	if _, err := jsonDecoder.Token(); err != nil {
+		log.Printf("Failed to read json token: %v", err)
+		return
+	}
 	for jsonDecoder.More() {
 		myPlzContainer := plzContainer{}
-		jsonDecoder.Decode(&myPlzContainer)
+		if err := jsonDecoder.Decode(&myPlzContainer); err != nil {
+			log.Printf("Failed to decode postcode: %v", err)
+			return
+		}
 		plzContainerNumber++
 		myPostCode := createPostCode(&myPlzContainer)
 		result = append(result, myPostCode)
 		//log.Printf("PostCode: %v\n", myPostCode)
 	}
-	jsonDecoder.Token()
+	if _, err := jsonDecoder.Token(); err != nil {
+		log.Printf("Failed to read json token: %v", err)
+		return
+	}
 	//log.Printf("Number of postcodes: %v\n", plzContainerNumber)
 	postcode.ImportPostCodeData(result)
 }
@@ -111,6 +119,10 @@ func UpdateStatesAndCounties(fileName string) {
 			stateToAmount[lineTokens[5]] = 1
 		}
 		lineId += 1
+	}
+	if err := scanner.Err(); err != nil {
+		log.Printf("Error reading file: %v", err)
+		return
 	}
 
 	postcode.UpdateStatesCounties(plzToState, plzToCounty)
