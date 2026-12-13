@@ -93,5 +93,7 @@ func SendNotifications(gasStationIDToGasPriceMapPtr *map[string]gsmodel.GasPrice
 			myNotificationMsgs = append(myNotificationMsgs, myNotificationMsg)
 		}
 	}
-	StoreNotifications(&myNotificationMsgs)
+	if err := StoreNotifications(&myNotificationMsgs); err != nil {
+		log.Printf("Error storing notifications: %v", err)
+	}
 }
