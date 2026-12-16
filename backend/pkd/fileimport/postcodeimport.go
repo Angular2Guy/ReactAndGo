@@ -18,7 +18,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"os"
+	"path/filepath"
 	"react-and-go/pkd/gasstation"
 	"react-and-go/pkd/gasstation/gsmodel"
 	"react-and-go/pkd/postcode"
@@ -48,10 +50,10 @@ type plzContainer struct {
 	Geometry   plzPolygon    `json:"geometry"`
 }
 
-func UpdatePostCodeCoordinates(fileName string) {
+func UpdatePostCodeCoordinates(fileName string) error {
 	gzReader, file, err := createReader(fileName)
 	if err != nil {
-		return
+		return err
 	}
 	defer gzReader.Close()
 	defer file.Close()
@@ -62,13 +64,13 @@ func UpdatePostCodeCoordinates(fileName string) {
 
 	if _, err := jsonDecoder.Token(); err != nil {
 		log.Printf("Failed to read json token: %v", err)
-		return
+		return err
 	}
 	for jsonDecoder.More() {
 		myPlzContainer := plzContainer{}
 		if err := jsonDecoder.Decode(&myPlzContainer); err != nil {
 			log.Printf("Failed to decode postcode: %v", err)
-			return
+			return err
 		}
 		plzContainerNumber++
 		myPostCode := createPostCode(&myPlzContainer)
@@ -77,16 +79,16 @@ func UpdatePostCodeCoordinates(fileName string) {
 	}
 	if _, err := jsonDecoder.Token(); err != nil {
 		log.Printf("Failed to read json token: %v", err)
-		return
+		return err
 	}
 	//log.Printf("Number of postcodes: %v\n", plzContainerNumber)
-	postcode.ImportPostCodeData(result)
+	return postcode.ImportPostCodeData(result)
 }
 
-func UpdateStatesAndCounties(fileName string) {
+func UpdateStatesAndCounties(fileName string) error {
 	gzReader, file, err := createReader(fileName)
 	if err != nil {
-		return
+		return err
 	}
 
 	defer gzReader.Close()
@@ -101,7 +103,7 @@ func UpdateStatesAndCounties(fileName string) {
 	for scanner.Scan() {
 		line := scanner.Text()
 		lineTokens := strings.Split(line, ",")
-		if lineId == 0 || len(lineTokens) < 5 {
+		if lineId == 0 || len(lineTokens) < 6 {
 			lineId += 1
 			continue
 		}
@@ -122,25 +124,35 @@ func UpdateStatesAndCounties(fileName string) {
 	}
 	if err := scanner.Err(); err != nil {
 		log.Printf("Error reading file: %v", err)
-		return
+		return err
 	}
 
-	postcode.UpdateStatesCounties(plzToState, plzToCounty)
+	if err := postcode.UpdateStatesCounties(plzToState, plzToCounty); err != nil {
+		return err
+	}
 	go updateCountyStatePrices(plzs)
+	return nil
 }
 
 func createReader(fileName string) (*gzip.Reader, *os.File, error) {
+	fileName = strings.TrimSpace(fileName)
+	if len(fileName) == 0 || len(fileName) > 255 || fileName != filepath.Base(fileName) || fileName == "." || fileName == ".." || strings.ContainsAny(fileName, `/\`) {
+		err := fmt.Errorf("invalid import filename: %q", fileName)
+		log.Printf("%v\n", err)
+		return nil, nil, err
+	}
 	filePath := strings.TrimSpace(os.Getenv("PLZ_IMPORT_PATH"))
-	log.Printf("File: %v%v", filePath, fileName)
-	file, err := os.Open(fmt.Sprintf("%v%v", filePath, strings.TrimSpace(fileName)))
+	fullPath := filepath.Join(filePath, fileName)
+	log.Printf("File: %v", fullPath)
+	file, err := os.Open(fullPath)
 	if err != nil {
-		log.Printf("Failed to open file: %v, %v\n", fmt.Sprintf("%v%v", filePath, strings.TrimSpace(fileName)), err.Error())
+		log.Printf("Failed to open file: %v, %v\n", fullPath, err.Error())
 		return nil, nil, err
 	}
 	gzReader, err := gzip.NewReader(bufio.NewReader(file))
 	if err != nil {
 		file.Close()
-		log.Printf("Failed to create buffered gzip reader: %v, %v\n", fmt.Sprintf("%v%v", filePath, strings.TrimSpace(fileName)), err.Error())
+		log.Printf("Failed to create buffered gzip reader: %v, %v\n", fullPath, err.Error())
 		return nil, nil, err
 	}
 
@@ -161,6 +173,9 @@ func calcCentroid(plzContainer *plzContainer) (float64, float64) {
 	polygonArea := calcPolygonArea(plzContainer)
 	//log.Printf("PolygonArea: %v", polygonArea)
 	coordinateLists := plzContainer.Geometry.Coordinates
+	if polygonArea == 0 || math.IsNaN(polygonArea) || math.IsInf(polygonArea, 0) {
+		return averageCoordinates(coordinateLists)
+	}
 	centerLongitude := 0.0
 	centerLatitude := 0.0
 	for _, coordinateTuples := range coordinateLists {
@@ -175,6 +190,23 @@ func calcCentroid(plzContainer *plzContainer) (float64, float64) {
 	centerLongitude = centerLongitude / (6 * polygonArea)
 	centerLatitude = centerLatitude / (6 * polygonArea)
 	return centerLongitude, centerLatitude
+}
+
+func averageCoordinates(coordinateLists []coordinateList) (float64, float64) {
+	sumLongitude := 0.0
+	sumLatitude := 0.0
+	count := 0
+	for _, coordinateTuples := range coordinateLists {
+		for _, coordinateTuple := range coordinateTuples {
+			sumLongitude += coordinateTuple[0]
+			sumLatitude += coordinateTuple[1]
+			count++
+		}
+	}
+	if count == 0 {
+		return 0, 0
+	}
+	return sumLongitude / float64(count), sumLatitude / float64(count)
 }
 
 func calcPolygonArea(plzContainer *plzContainer) float64 {
@@ -206,14 +238,18 @@ func updateCountyStatePrices(plzs []string) {
 	for _, myGasPrice := range myGasPrices {
 		gasStationIdGasPrices[myGasPrice.GasStationID] = append(gasStationIdGasPrices[myGasPrice.GasStationID], myGasPrice)
 	}
-	postCodeLocations := postcode.FindByPlzs(plzs)
+	postCodeLocations, err := postcode.FindByPlzs(plzs)
+	if err != nil {
+		log.Printf("Failed to load postcode locations: %v\n", err)
+		return
+	}
 	var stateDatas []pcmodel.StateData
-	for _, myPostCodeLocation := range *postCodeLocations {
+	for _, myPostCodeLocation := range postCodeLocations {
 		stateDatas = append(stateDatas, myPostCodeLocation.StateData)
 
 	}
 	var countyDatas []pcmodel.CountyData
-	for _, myPostCodeLocations := range *postCodeLocations {
+	for _, myPostCodeLocations := range postCodeLocations {
 		countyDatas = append(countyDatas, myPostCodeLocations.CountyData)
 	}
 

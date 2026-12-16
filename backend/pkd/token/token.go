@@ -86,7 +86,7 @@ func CheckToken(c *gin.Context) {
 
 	tokenStr := c.Request.Header.Get(HeaderAuth)
 	tokenStrs := strings.Split(tokenStr, " ")
-	if len(tokenStrs) < 2 || len(tokenStrs[1]) < 10 {
+	if len(tokenStrs) != 2 || !strings.EqualFold(tokenStrs[0], HeaderBearer) || len(tokenStrs[1]) < 10 {
 		c.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}
@@ -102,25 +102,30 @@ func CheckToken(c *gin.Context) {
 		c.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}
-	username := ""
-	uuid := ""
-	if claims, ok := token.Claims.(jwt.MapClaims); ok && token.Valid {
-		if len(claims[TokenUuid].(string)) < 10 || len(claims[TokenAuth].(string)) <= 3 || float64(time.Now().Unix()) > claims[TokenExp].(float64) || float64(time.Now().Unix()) < claims[TokenLastMsg].(float64) {
-			c.AbortWithStatus(http.StatusUnauthorized)
-		}
-		c.Set("user", claims[TokenSub])
-		c.Set("roles", claims[TokenAuth])
-		c.Set("uuid", claims[TokenUuid])
-		username = claims[TokenSub].(string)
-		uuid = claims[TokenUuid].(string)
-	} else {
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok || !token.Valid {
 		log.Printf("Token Claim check failed.\n")
 		c.AbortWithStatus(http.StatusUnauthorized)
+		return
 	}
+	username, usernameOk := claims[TokenSub].(string)
+	uuid, uuidOk := claims[TokenUuid].(string)
+	roles, rolesOk := claims[TokenAuth].(string)
+	exp, expOk := claims[TokenExp].(float64)
+	lastMsg, lastMsgOk := claims[TokenLastMsg].(float64)
+	now := float64(time.Now().Unix())
+	if !usernameOk || !uuidOk || !rolesOk || !expOk || !lastMsgOk || len(username) == 0 || len(uuid) < 10 || len(roles) <= 3 || now > exp || now < lastMsg {
+		c.AbortWithStatus(http.StatusUnauthorized)
+		return
+	}
+	c.Set("user", username)
+	c.Set("roles", roles)
+	c.Set("uuid", uuid)
 
-	if len(username) > 3 && len(uuid) > 10 && LoggedOutUser(username, uuid) {
+	if LoggedOutUser(username, uuid) {
 		log.Printf("User logged out.\n")
 		c.AbortWithStatus(http.StatusUnauthorized)
+		return
 	}
 
 	c.Next()

@@ -13,21 +13,24 @@
 package controller
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
 	"os"
-	gsclient "react-and-go/pkd/controller/client"
-	token "react-and-go/pkd/token"
+	"react-and-go/pkd/token"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/angular2guy/go-actuator"
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
 )
 
-func Start(embeddedFiles fs.FS) {
+func Start(ctx context.Context, embeddedFiles fs.FS) error {
 	apiBase := "/api"
 	router := gin.Default()
 	router.Use(gzip.Gzip(gzip.DefaultCompression))
@@ -38,7 +41,7 @@ func Start(embeddedFiles fs.FS) {
 	router.GET(apiBase+"/appuser/refreshtoken", token.CheckToken, getRefreshToken)
 	router.POST(apiBase+"/appuser/locationradius", token.CheckToken, postUserLocationRadius)
 	router.POST(apiBase+"/appuser/targetprices", token.CheckToken, postTargetPrices)
-	router.GET(apiBase+"/config/updategs", token.CheckToken, gsclient.UpdateGasStations)
+	router.GET(apiBase+"/config/updategs", token.CheckToken, getUpdateGasStations)
 	router.GET(apiBase+"/config/updatepc", token.CheckToken, getPostCodeCoordinates)
 	router.GET(apiBase+"/config/updatestatescounties", token.CheckToken, getStateCountyData)
 	router.GET(apiBase+"/config/recalcAvgs", token.CheckToken, getRecalcAvgs)
@@ -53,11 +56,14 @@ func Start(embeddedFiles fs.FS) {
 	router.GET(apiBase+"/gasstation/countytimeslots/recalc", token.CheckToken, getRecalcTimeSlots)
 
 	myPort := strings.TrimSpace(os.Getenv("PORT"))
-	portNum, err := strconv.ParseInt(myPort, 10, 0)
+	portNum, err := strconv.Atoi(myPort)
 	if err != nil {
-		log.Fatal("Failed to parse port to int: " + myPort)
+		return fmt.Errorf("failed to parse PORT %q: %w", myPort, err)
 	}
-	actuatorHandler := actuator.GetActuatorHandler(&actuator.Config{Port: int(portNum)})
+	if portNum < 1 || portNum > 65535 {
+		return fmt.Errorf("invalid PORT %q: must be between 1 and 65535", myPort)
+	}
+	actuatorHandler := actuator.GetActuatorHandler(&actuator.Config{Port: portNum})
 	ginActuatorHandler := func(ctx *gin.Context) {
 		actuatorHandler(ctx.Writer, ctx.Request)
 	}
@@ -68,9 +74,45 @@ func Start(embeddedFiles fs.FS) {
 	router.NoRoute(func(c *gin.Context) { c.Redirect(http.StatusTemporaryRedirect, "/public") })
 	absolutePathKeyFile := strings.TrimSpace(os.Getenv("ABSOLUTE_PATH_KEY_FILE"))
 	absolutePathCertFile := strings.TrimSpace(os.Getenv("ABSOLUTE_PATH_CERT_FILE"))
-	if len(absolutePathCertFile) < 2 || len(absolutePathKeyFile) < 2 || len(myPort) < 2 {
-		router.Run() // listen and serve on 0.0.0.0:3000
-	} else {
-		log.Fatal(router.RunTLS(":"+myPort, absolutePathCertFile, absolutePathKeyFile))
+	useTls := len(absolutePathCertFile) >= 2 && len(absolutePathKeyFile) >= 2
+
+	server := &http.Server{
+		Addr:              ":" + strconv.Itoa(portNum),
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      5 * time.Minute,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	serverErrCh := make(chan error, 1)
+	go func() {
+		var serveErr error
+		if useTls {
+			serveErr = server.ListenAndServeTLS(absolutePathCertFile, absolutePathKeyFile)
+		} else {
+			serveErr = server.ListenAndServe()
+		}
+		serverErrCh <- serveErr
+	}()
+
+	select {
+	case err := <-serverErrCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		log.Println("Shutting down HTTP server...")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			_ = server.Close()
+			return fmt.Errorf("HTTP server shutdown failed: %w", err)
+		}
+		if err := <-serverErrCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
 	}
 }

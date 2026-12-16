@@ -99,6 +99,7 @@ var HamburgAndSH = [...]CircleCenter{
 
 var requestCounter int64 = 0
 var apikeyIndex = 0
+var scheduler gocron.Scheduler
 
 func Start() {
 	/*
@@ -111,7 +112,8 @@ func Start() {
 	//gasstation.CalcCountyTimeSlots()
 	//gsclient.UpdateGasStations(nil)
 
-	scheduler, err := gocron.NewScheduler(gocron.WithLocation(time.UTC))
+	var err error
+	scheduler, err = gocron.NewScheduler(gocron.WithLocation(time.UTC))
 	if err != nil {
 		log.Fatalf("Scheduler not created: %v", err)
 	}
@@ -119,7 +121,9 @@ func Start() {
 	_, err = scheduler.NewJob(
 		gocron.DailyJob(1, gocron.NewAtTimes(gocron.NewAtTime(1, 7, 0))),
 		gocron.NewTask(func() {
-			gsclient.UpdateGasStations(nil)
+			if err := gsclient.UpdateGasStations(); err != nil {
+				log.Printf("Gas station update failed: %v\n", err)
+			}
 		}),
 	)
 	if err != nil {
@@ -137,7 +141,11 @@ func Start() {
 
 	_, err = scheduler.NewJob(
 		gocron.DailyJob(1, gocron.NewAtTimes(gocron.NewAtTime(0, 2, 0))),
-		gocron.NewTask(gasstation.CalcCountyTimeSlots),
+		gocron.NewTask(func() {
+			if err := gasstation.CalcCountyTimeSlots(); err != nil {
+				log.Printf("CalcCountyTimeSlots failed: %v\n", err)
+			}
+		}),
 		gocron.WithTags("timeslices"),
 	)
 	if err != nil {
@@ -146,7 +154,11 @@ func Start() {
 
 	_, err = scheduler.NewJob(
 		gocron.DailyJob(1, gocron.NewAtTimes(gocron.NewAtTime(2, 5, 0))),
-		gocron.NewTask(gasstation.ReCalcCountyStatePrices),
+		gocron.NewTask(func() {
+			if err := gasstation.ReCalcCountyStatePrices(); err != nil {
+				log.Printf("ReCalcCountyStatePrices failed: %v\n", err)
+			}
+		}),
 		gocron.WithTags("averages"),
 	)
 	if err != nil {
@@ -155,7 +167,11 @@ func Start() {
 
 	_, err = scheduler.NewJob(
 		gocron.DailyJob(1, gocron.NewAtTimes(gocron.NewAtTime(3, 8, 0))),
-		gocron.NewTask(gasstation.CleanupOldPrices),
+		gocron.NewTask(func() {
+			if err := gasstation.CleanupOldPrices(); err != nil {
+				log.Printf("CleanupOldPrices failed: %v\n", err)
+			}
+		}),
 		gocron.WithTags("cleanupOldPrices"),
 	)
 	if err != nil {
@@ -177,13 +193,24 @@ func Start() {
 	scheduler.Start()
 }
 
+func Stop() {
+	if scheduler != nil {
+		if err := scheduler.Shutdown(); err != nil {
+			log.Printf("Scheduler shutdown failed: %v\n", err)
+		}
+	}
+}
+
 func sendTestPriceMsgs(msgFiles []string) {
 	for _, value := range msgFiles {
 		jsonFile, err := os.ReadFile(fmt.Sprintf("msg-examples/%v", value))
 		if err != nil {
-			log.Fatalf("file not found: %v", value)
+			log.Printf("file not found: %v\n", value)
+			return
 		}
-		messaging.SendMsg(string(jsonFile))
+		if err := messaging.SendMsg(string(jsonFile)); err != nil {
+			log.Printf("Sending message failed: %v\n", err)
+		}
 		//log.Printf("Msg send: %v", string(jsonFile))
 		time.Sleep(10 * time.Second)
 	}

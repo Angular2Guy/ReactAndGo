@@ -44,20 +44,22 @@ type PostCodeData struct {
 	CenterLatitude  float64
 }
 
-func FindLocation(locationStr string) []pcmodel.PostCodeLocation {
+func FindLocation(locationStr string) ([]pcmodel.PostCodeLocation, error) {
 	result := []pcmodel.PostCodeLocation{}
 	if err := database.DB.Where("lower(label) like ?", fmt.Sprintf("%%%v%%", strings.ToLower(strings.TrimSpace(locationStr)))).Limit(20).Find(&result).Error; err != nil {
 		log.Printf("Error loading postcode locations: %v", err)
+		return result, err
 	}
 	//log.Printf("Select: %v failed. %v", fmt.Sprintf("%%%v%%", strings.ToLower(strings.TrimSpace(locationStr))), err)
-	return result
+	return result, nil
 }
 
-func ImportPostCodeData(postCodeData []PostCodeData) {
+func ImportPostCodeData(postCodeData []PostCodeData) error {
 	postCodeLocations := mapToPostCodeLocation(postCodeData)
 	var oriPostCodeLocations []pcmodel.PostCodeLocation
 	if err := database.DB.Find(&oriPostCodeLocations).Error; err != nil {
 		log.Printf("Error loading postcode locations: %v", err)
+		return err
 	}
 	var myCountyData pcmodel.CountyData
 	var myStateData pcmodel.StateData
@@ -98,14 +100,17 @@ func ImportPostCodeData(postCodeData []PostCodeData) {
 	})
 	if err != nil {
 		log.Printf("Error saving postcode locations: %v", err)
+		return err
 	}
 	log.Printf("PostCodeLocations saved: %v\n", len(postCodeLocations))
+	return nil
 }
 
-func UpdateStatesCounties(plzToState map[string]string, plzToCounty map[string]string) {
+func UpdateStatesCounties(plzToState map[string]string, plzToCounty map[string]string) error {
 	var pcLocations []pcmodel.PostCodeLocation
 	if err := database.DB.Preload("StateData").Preload("CountyData").Find(&pcLocations).Error; err != nil {
 		log.Printf("Error loading postcode locations: %v", err)
+		return err
 	}
 	stateMap := make(map[string]*pcmodel.StateData)
 	countyMap := make(map[string]*pcmodel.CountyData)
@@ -159,28 +164,35 @@ func UpdateStatesCounties(plzToState map[string]string, plzToCounty map[string]s
 	})
 	if err != nil {
 		log.Printf("Error updating states and counties: %v", err)
+		return err
 	}
 	log.Printf("UpdateStatesCounties updated: %v\n", len(pcLocations))
+	return nil
 }
 
-func FindByPlzs(plzs []string) *[]pcmodel.PostCodeLocation {
+func FindByPlzs(plzs []string) ([]pcmodel.PostCodeLocation, error) {
 	var pcLocations []pcmodel.PostCodeLocation
 	var plzInts = plzsToPlzInts(plzs)
 	if err := database.DB.Where("post_code in ?", plzInts).Preload("StateData").Preload("CountyData").Find(&pcLocations).Error; err != nil {
 		log.Printf("Error loading postcode locations: %v", err)
+		return pcLocations, err
 	}
-	return &pcLocations
+	return pcLocations, nil
 }
 
-func FindAvgsByPostcode(postcode string) GasPriceAvgs {
+func FindAvgsByPostcode(postcode string) (GasPriceAvgs, error) {
 	var gasPriceAvgs GasPriceAvgs
 	var postCodeLocation pcmodel.PostCodeLocation
-	err := database.DB.Transaction(func(tx *gorm.DB) error {
-		intPostCode, _ := strconv.Atoi(postcode)
-		return tx.Where("post_code = ?", intPostCode).Preload("StateData").Preload("CountyData").Find(&postCodeLocation).Error
+	intPostCode, err := strconv.Atoi(postcode)
+	if err != nil {
+		return gasPriceAvgs, fmt.Errorf("invalid postcode %q: %w", postcode, err)
+	}
+	err = database.DB.Transaction(func(tx *gorm.DB) error {
+		return tx.Where("post_code = ?", intPostCode).Preload("StateData").Preload("CountyData").First(&postCodeLocation).Error
 	})
 	if err != nil {
 		log.Printf("Error loading postcode location %v: %v", postcode, err)
+		return gasPriceAvgs, err
 	}
 	gasPriceAvgs.Postcode = postcode
 	gasPriceAvgs.County = postCodeLocation.CountyData.County
@@ -191,7 +203,7 @@ func FindAvgsByPostcode(postcode string) GasPriceAvgs {
 	gasPriceAvgs.StateAvgDiesel = postCodeLocation.StateData.AvgDiesel
 	gasPriceAvgs.StateAvgE10 = postCodeLocation.StateData.AvgE10
 	gasPriceAvgs.StateAvgE5 = postCodeLocation.StateData.AvgE5
-	return gasPriceAvgs
+	return gasPriceAvgs, nil
 }
 
 func plzsToPlzInts(plzs []string) []int {
@@ -207,27 +219,30 @@ func plzsToPlzInts(plzs []string) []int {
 	return plzInts
 }
 
-func FindCountyTimeSlotByPostcode(postcodeStr string) []pcmodel.CountyTimeSlot {
+func FindCountyTimeSlotByPostcode(postcodeStr string) ([]pcmodel.CountyTimeSlot, error) {
 	var myCountyTimeSlots []pcmodel.CountyTimeSlot
 	myPostcode, err := strconv.Atoi(postcodeStr)
-	if err == nil {
-		var myPostCodeLocations []pcmodel.PostCodeLocation
-		err := database.DB.Transaction(func(tx *gorm.DB) error {
-			return tx.Where("post_code = ?", myPostcode).Find(&myPostCodeLocations).Error
+	if err != nil {
+		return myCountyTimeSlots, fmt.Errorf("invalid postcode %q: %w", postcodeStr, err)
+	}
+	var myPostCodeLocations []pcmodel.PostCodeLocation
+	err = database.DB.Transaction(func(tx *gorm.DB) error {
+		return tx.Where("post_code = ?", myPostcode).Find(&myPostCodeLocations).Error
+	})
+	if err != nil {
+		log.Printf("Error loading postcode locations for %v: %v", myPostcode, err)
+		return myCountyTimeSlots, err
+	}
+	if len(myPostCodeLocations) > 0 {
+		err = database.DB.Transaction(func(tx *gorm.DB) error {
+			return tx.Where("county_data_id = ?", myPostCodeLocations[0].CountyDataID).Order("start_date").Preload("CountyData").Find(&myCountyTimeSlots).Error
 		})
 		if err != nil {
-			log.Printf("Error loading postcode locations for %v: %v", myPostcode, err)
-		}
-		if len(myPostCodeLocations) > 0 {
-			err := database.DB.Transaction(func(tx *gorm.DB) error {
-				return tx.Where("county_data_id = ?", myPostCodeLocations[0].CountyDataID).Order("start_date").Preload("CountyData").Find(&myCountyTimeSlots).Error
-			})
-			if err != nil {
-				log.Printf("Error loading county time slots for %v: %v", myPostcode, err)
-			}
+			log.Printf("Error loading county time slots for %v: %v", myPostcode, err)
+			return myCountyTimeSlots, err
 		}
 	}
-	return myCountyTimeSlots
+	return myCountyTimeSlots, nil
 }
 
 func FormatPostCode(postCode int32) string {

@@ -15,6 +15,7 @@ package gasstation
 import (
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"react-and-go/pkd/database"
 	"react-and-go/pkd/gasstation/gsmodel"
@@ -68,10 +69,11 @@ func resetDataMaps(stateDataMapRef *map[int]pcmodel.StateData, countyDataMap *ma
 	}
 }
 
-func createPostCodeMaps() (map[int]pcmodel.PostCodeLocation, map[int]pcmodel.StateData, map[int]pcmodel.CountyData) {
+func createPostCodeMaps() (map[int]pcmodel.PostCodeLocation, map[int]pcmodel.StateData, map[int]pcmodel.CountyData, error) {
 	var postcodeLocations []pcmodel.PostCodeLocation
 	if err := database.DB.Preload("StateData").Preload("CountyData").Find(&postcodeLocations).Error; err != nil {
 		log.Printf("Error loading postcode locations: %v", err)
+		return nil, nil, nil, err
 	}
 	postCodePostCodeLocationMap := make(map[int]pcmodel.PostCodeLocation)
 	idStateDataMap := make(map[int]pcmodel.StateData)
@@ -81,20 +83,20 @@ func createPostCodeMaps() (map[int]pcmodel.PostCodeLocation, map[int]pcmodel.Sta
 		idStateDataMap[int(myPostcodeLocation.StateData.ID)] = myPostcodeLocation.StateData
 		idCountyDataMap[int(myPostcodeLocation.CountyData.ID)] = myPostcodeLocation.CountyData
 	}
-	return postCodePostCodeLocationMap, idStateDataMap, idCountyDataMap
+	return postCodePostCodeLocationMap, idStateDataMap, idCountyDataMap, nil
 }
 
-func createGasStationIdGasPriceMap(gasStations *[]gsmodel.GasStation, timeframe TimeFrame) map[string][]gsmodel.GasPrice {
+func createGasStationIdGasPriceMap(gasStations *[]gsmodel.GasStation, timeframe TimeFrame) map[string]gsmodel.GasPrice {
 	gasPrices := findGasPricesByTimeframe(gasStations, timeframe)
 	//log.Printf("gasPrices: %v", len(gasPrices))
-	gasStationIdGasPriceMap := make(map[string][]gsmodel.GasPrice)
+	gasStationIdGasPriceMap := make(map[string]gsmodel.GasPrice)
+	today := time.Date(time.Now().Year(), time.Now().Month(), time.Now().Day(), 0, 0, 0, 0, time.Local).Round(time.Hour)
 	for _, myGasPrice := range gasPrices {
-		today := time.Date(time.Now().Year(), time.Now().Month(), time.Now().Day(), 0, 0, 0, 0, time.Local).Round(time.Hour)
-		if _, ok := gasStationIdGasPriceMap[myGasPrice.GasStationID]; !ok && myGasPrice.Date.Before(today) {
-			var myGasPrices []gsmodel.GasPrice
-			gasStationIdGasPriceMap[myGasPrice.GasStationID] = append(myGasPrices, myGasPrice)
-		} else if myGasPrice.Date.Before(today) {
-			gasStationIdGasPriceMap[myGasPrice.GasStationID] = append(gasStationIdGasPriceMap[myGasPrice.GasStationID], myGasPrice)
+		if !myGasPrice.Date.Before(today) {
+			continue
+		}
+		if existing, ok := gasStationIdGasPriceMap[myGasPrice.GasStationID]; !ok || myGasPrice.Date.After(existing.Date) {
+			gasStationIdGasPriceMap[myGasPrice.GasStationID] = myGasPrice
 		}
 	}
 	return gasStationIdGasPriceMap
@@ -125,14 +127,17 @@ func findGasPricesByTimeframe(gasStations *[]gsmodel.GasStation, timeframe TimeF
 	return gasPrices
 }
 
-func createPostCodeGasStationsMap() map[string][]gsmodel.GasStation {
+func createPostCodeGasStationsMap() (map[string][]gsmodel.GasStation, error) {
 	var gasStations []gsmodel.GasStation
-	database.DB.Find(&gasStations)
+	if err := database.DB.Find(&gasStations).Error; err != nil {
+		log.Printf("Error loading gas stations: %v", err)
+		return nil, err
+	}
 	postCodeGasStationsMap := make(map[string][]gsmodel.GasStation)
 	for _, myGasStation := range gasStations {
 		postCodeGasStationsMap[myGasStation.PostCode] = append(postCodeGasStationsMap[myGasStation.PostCode], myGasStation)
 	}
-	return postCodeGasStationsMap
+	return postCodeGasStationsMap, nil
 }
 
 func findPricesByStids(stids *[]string, resultLimit int, timeframe TimeFrame, onlyLastUpdate bool) []gsmodel.GasPrice {
@@ -214,13 +219,13 @@ func createNewGasStation(value GasStationImport) gsmodel.GasStation {
 	return resultGs
 }
 
-func createPostCodePriceMap(gasStationIDToGasPriceMap *map[string]gsmodel.GasPrice) map[string]gsmodel.GasStation {
+func createPostCodePriceMap(gasStationIDToGasPriceMap *map[string]gsmodel.GasPrice) map[string][]gsmodel.GasStation {
 	var gasStationIDs []string
 	for gasStationID := range *gasStationIDToGasPriceMap {
 		gasStationIDs = append(gasStationIDs, gasStationID)
 	}
 	gasStationIDChunks := createChunks(&gasStationIDs)
-	postcodeGasPriceMap := make(map[string]gsmodel.GasStation)
+	postcodeGasPriceMap := make(map[string][]gsmodel.GasStation)
 	for _, gasStationIDChunk := range gasStationIDChunks {
 		var values []gsmodel.GasStation
 		if err := database.DB.Where("ID IN ?", gasStationIDChunk).Find(&values).Error; err != nil {
@@ -228,13 +233,13 @@ func createPostCodePriceMap(gasStationIDToGasPriceMap *map[string]gsmodel.GasPri
 			continue
 		}
 		for _, myGasStation := range values {
-			postcodeGasPriceMap[myGasStation.PostCode] = myGasStation
+			postcodeGasPriceMap[myGasStation.PostCode] = append(postcodeGasPriceMap[myGasStation.PostCode], myGasStation)
 		}
 	}
 	return postcodeGasPriceMap
 }
 
-func createPostcodePostcodeLocationMap(postcodeGasPriceMap *map[string]gsmodel.GasStation) map[int]pcmodel.PostCodeLocation {
+func createPostcodePostcodeLocationMap(postcodeGasPriceMap *map[string][]gsmodel.GasStation) map[int]pcmodel.PostCodeLocation {
 	var postcodes []string
 	for myPostcode := range *postcodeGasPriceMap {
 		if len(strings.TrimSpace(myPostcode)) == 0 {
@@ -259,62 +264,71 @@ func createPostcodePostcodeLocationMap(postcodeGasPriceMap *map[string]gsmodel.G
 	return postcodePostcodeLocationMap
 }
 
-func createPostCodeGasStationMaps() (map[int]pcmodel.PostCodeLocation, map[int]pcmodel.StateData, map[int]pcmodel.CountyData, map[string][]gsmodel.GasStation) {
-	postCodePostCodeLocationMap, idStateDataMap, idCountyDataMap := createPostCodeMaps()
+func createPostCodeGasStationMaps() (map[int]pcmodel.PostCodeLocation, map[int]pcmodel.StateData, map[int]pcmodel.CountyData, map[string][]gsmodel.GasStation, error) {
+	postCodePostCodeLocationMap, idStateDataMap, idCountyDataMap, err := createPostCodeMaps()
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
 	log.Printf("postCodePostCodeLocationMap: %v, idStateDataMap: %v, idCountyDataMap: %v",
 		len(postCodePostCodeLocationMap), len(idStateDataMap), len(idCountyDataMap))
-	postCodeGasStationsMap := createPostCodeGasStationsMap()
+	postCodeGasStationsMap, err := createPostCodeGasStationsMap()
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
 	log.Printf("postCodeGasStationsMap: %v", len(postCodeGasStationsMap))
-	return postCodePostCodeLocationMap, idStateDataMap, idCountyDataMap, postCodeGasStationsMap
+	return postCodePostCodeLocationMap, idStateDataMap, idCountyDataMap, postCodeGasStationsMap, nil
 }
 
-func updateCountyStatePrices(gasStationIDToGasPriceMap *map[string]gsmodel.GasPrice) int {
+func updateCountyStatePrices(gasStationIDToGasPriceMap *map[string]gsmodel.GasPrice, oldGasPriceMap *map[string]gsmodel.GasPrice) int {
+	if gasStationIDToGasPriceMap == nil {
+		return 0
+	}
+	oldPrices := map[string]gsmodel.GasPrice{}
+	if oldGasPriceMap != nil {
+		oldPrices = *oldGasPriceMap
+	}
 	postcodeGasPriceMap := createPostCodePriceMap(gasStationIDToGasPriceMap)
 	postcodePostcodeLocationMap := createPostcodePostcodeLocationMap(&postcodeGasPriceMap)
 	modifiedStatesMap := make(map[int]pcmodel.StateData)
 	modifiedCountiesMap := make(map[int]pcmodel.CountyData)
 	//update avg prices
-	for myPostcode, myGasStation := range postcodeGasPriceMap {
+	for myPostcode, myGasStations := range postcodeGasPriceMap {
 		myPostCodeInt, err := strconv.Atoi(myPostcode)
 		if err != nil {
 			continue
 		}
-		myPostcodeLocation := postcodePostcodeLocationMap[myPostCodeInt]
-		myGasStationIDToGasPriceMap := *gasStationIDToGasPriceMap
-		myGasprice := myGasStationIDToGasPriceMap[myGasStation.ID]
-		//calc CountData by subtracting the the average fraction and adding the new price fraction
-		if myPostcodeLocation.CountyData.GasStationNum > 0 {
-			if _, ok := modifiedCountiesMap[int(myPostcodeLocation.CountyData.ID)]; !ok {
-				modifiedCountiesMap[int(myPostcodeLocation.CountyData.ID)] = myPostcodeLocation.CountyData
-			}
-			myCountyData := modifiedCountiesMap[int(myPostcodeLocation.CountyData.ID)]
-			if myGasprice.Diesel > 10 && myCountyData.GsNumDiesel > 0 {
-				myCountyData.AvgDiesel += float64(myGasprice.Diesel)/float64(myCountyData.GsNumDiesel) - myCountyData.AvgDiesel/float64(myCountyData.GsNumDiesel)
-			}
-			if myGasprice.E10 > 10 && myCountyData.GsNumE10 > 0 {
-				myCountyData.AvgE10 += float64(myGasprice.E10)/float64(myCountyData.GsNumE10) - myCountyData.AvgE10/float64(myCountyData.GsNumE10)
-			}
-			if myGasprice.E5 > 10 && myCountyData.GsNumE5 > 0 {
-				myCountyData.AvgE5 += float64(myGasprice.E5)/float64(myCountyData.GsNumE5) - myCountyData.AvgE5/float64(myCountyData.GsNumE5)
-			}
-			modifiedCountiesMap[int(myPostcodeLocation.CountyData.ID)] = myCountyData
+		myPostcodeLocation, foundLocation := postcodePostcodeLocationMap[myPostCodeInt]
+		if !foundLocation {
+			continue
 		}
-		//calc StateData by subtracting the the average fraction and adding the new price fraction
-		if myPostcodeLocation.StateData.GasStationNum > 0 {
-			if _, ok := modifiedStatesMap[int(myPostcodeLocation.StateData.ID)]; !ok {
-				modifiedStatesMap[int(myPostcodeLocation.StateData.ID)] = myPostcodeLocation.StateData
+		for _, myGasStation := range myGasStations {
+			myGasprice, foundPrice := (*gasStationIDToGasPriceMap)[myGasStation.ID]
+			if !foundPrice {
+				continue
 			}
-			myStateData := modifiedStatesMap[int(myPostcodeLocation.StateData.ID)]
-			if myGasprice.Diesel > 10 && myStateData.GsNumDiesel > 0 {
-				myStateData.AvgDiesel += float64(myGasprice.Diesel)/float64(myStateData.GsNumDiesel) - myStateData.AvgDiesel/float64(myStateData.GsNumDiesel)
+			myOldPrice := oldPrices[myGasStation.ID]
+			if myPostcodeLocation.CountyData.GasStationNum > 0 {
+				if _, ok := modifiedCountiesMap[int(myPostcodeLocation.CountyData.ID)]; !ok {
+					modifiedCountiesMap[int(myPostcodeLocation.CountyData.ID)] = myPostcodeLocation.CountyData
+				}
+				myCountyData := modifiedCountiesMap[int(myPostcodeLocation.CountyData.ID)]
+				myCountyData.GasStationNum = updateGasStationNum(myCountyData.GasStationNum, myOldPrice, myGasprice)
+				myCountyData.AvgDiesel = updateAverageValue(myCountyData.AvgDiesel, &myCountyData.GsNumDiesel, myOldPrice.Diesel, myGasprice.Diesel)
+				myCountyData.AvgE10 = updateAverageValue(myCountyData.AvgE10, &myCountyData.GsNumE10, myOldPrice.E10, myGasprice.E10)
+				myCountyData.AvgE5 = updateAverageValue(myCountyData.AvgE5, &myCountyData.GsNumE5, myOldPrice.E5, myGasprice.E5)
+				modifiedCountiesMap[int(myPostcodeLocation.CountyData.ID)] = myCountyData
 			}
-			if myGasprice.E10 > 10 && myStateData.GsNumE10 > 0 {
-				myStateData.AvgE10 += float64(myGasprice.E10)/float64(myStateData.GsNumE10) - myStateData.AvgE10/float64(myStateData.GsNumE10)
+			if myPostcodeLocation.StateData.GasStationNum > 0 {
+				if _, ok := modifiedStatesMap[int(myPostcodeLocation.StateData.ID)]; !ok {
+					modifiedStatesMap[int(myPostcodeLocation.StateData.ID)] = myPostcodeLocation.StateData
+				}
+				myStateData := modifiedStatesMap[int(myPostcodeLocation.StateData.ID)]
+				myStateData.GasStationNum = updateGasStationNum(myStateData.GasStationNum, myOldPrice, myGasprice)
+				myStateData.AvgDiesel = updateAverageValue(myStateData.AvgDiesel, &myStateData.GsNumDiesel, myOldPrice.Diesel, myGasprice.Diesel)
+				myStateData.AvgE10 = updateAverageValue(myStateData.AvgE10, &myStateData.GsNumE10, myOldPrice.E10, myGasprice.E10)
+				myStateData.AvgE5 = updateAverageValue(myStateData.AvgE5, &myStateData.GsNumE5, myOldPrice.E5, myGasprice.E5)
+				modifiedStatesMap[int(myPostcodeLocation.StateData.ID)] = myStateData
 			}
-			if myGasprice.E5 > 10 && myStateData.GsNumE5 > 0 {
-				myStateData.AvgE5 += float64(myGasprice.E5)/float64(myStateData.GsNumE5) - myStateData.AvgE5/float64(myStateData.GsNumE5)
-			}
-			modifiedStatesMap[int(myPostcodeLocation.StateData.ID)] = myStateData
 		}
 	}
 	err := database.DB.Transaction(func(tx *gorm.DB) error {
@@ -334,6 +348,59 @@ func updateCountyStatePrices(gasStationIDToGasPriceMap *map[string]gsmodel.GasPr
 		log.Printf("Error updating county and state prices: %v", err)
 	}
 	return len(postcodePostcodeLocationMap)
+}
+
+func updateAverageValue(avg float64, count *int, oldPrice int, newPrice int) float64 {
+	oldValid := isValidPrice(oldPrice)
+	newValid := isValidPrice(newPrice)
+	if math.IsNaN(avg) || math.IsInf(avg, 0) {
+		if newValid {
+			if *count < 1 {
+				*count = 1
+			}
+			return float64(newPrice)
+		}
+		return 0
+	}
+	switch {
+	case !oldValid && !newValid:
+		return avg
+	case !oldValid && newValid:
+		oldCount := *count
+		*count = oldCount + 1
+		return (avg*float64(oldCount) + float64(newPrice)) / float64(*count)
+	case oldValid && !newValid:
+		if *count <= 0 {
+			*count = 0
+			return 0
+		}
+		oldCount := *count
+		remaining := oldCount - 1
+		if remaining <= 0 {
+			*count = 0
+			return 0
+		}
+		*count = remaining
+		return (avg*float64(oldCount) - float64(oldPrice)) / float64(remaining)
+	default:
+		if *count <= 0 {
+			*count = 1
+			return float64(newPrice)
+		}
+		return avg + (float64(newPrice)-float64(oldPrice))/float64(*count)
+	}
+}
+
+func updateGasStationNum(count int, oldPrice gsmodel.GasPrice, newPrice gsmodel.GasPrice) int {
+	oldValid := isValidPrice(oldPrice.E5) || isValidPrice(oldPrice.E10) || isValidPrice(oldPrice.Diesel)
+	newValid := isValidPrice(newPrice.E5) || isValidPrice(newPrice.E10) || isValidPrice(newPrice.Diesel)
+	if !oldValid && newValid {
+		return count + 1
+	}
+	if oldValid && !newValid && count > 0 {
+		return count - 1
+	}
+	return count
 }
 
 func sendNotifications(gasStationIDToGasPriceMap *map[string]gsmodel.GasPrice) {
@@ -400,6 +467,9 @@ func calcMinMaxSquare(longitude float64, latitude float64, radius float64) minMa
 }
 
 func chunkSlice[T any](mySlice []T, chunkSize int) (s [][]T) {
+	if len(mySlice) == 0 || chunkSize <= 0 {
+		return nil
+	}
 	numberOfChunks := len(mySlice)/chunkSize + 1
 	var result [][]T
 	for i := 0; i < numberOfChunks; i++ {

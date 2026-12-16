@@ -13,6 +13,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"io/fs"
 	"log"
@@ -46,20 +47,41 @@ func init() {
 func main() {
 	log.Printf("Startup took: %vms\n", time.Since(start).Milliseconds())
 	updateThreadPoolSize()
-	quit := make(chan os.Signal, 1)
-	// kill (no param) default send syscall.SIGTERM
-	// kill -2 is syscall.SIGINT
-	// kill -9 is syscall.SIGKILL but can't be catch, so don't need add it
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	go controller.Start(getPublicFolder())
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	serverDone := make(chan error, 1)
+	go func() {
+		serverDone <- controller.Start(ctx, getPublicFolder())
+	}()
 
-	<-quit
-	log.Println("Shutting down server...")
+	var runErr error
+	select {
+	case err := <-serverDone:
+		if err != nil {
+			log.Printf("HTTP server error: %v\n", err)
+			runErr = err
+		}
+		stop()
+	case <-ctx.Done():
+		log.Println("Shutting down server...")
+		select {
+		case err := <-serverDone:
+			if err != nil {
+				log.Printf("HTTP server shutdown error: %v\n", err)
+				runErr = err
+			}
+		case <-time.After(15 * time.Second):
+			log.Println("HTTP server shutdown timed out")
+		}
+	}
 
+	cron.Stop()
 	messaging.Stop()
-	time.Sleep(2 * time.Second)
 
 	log.Println("Server exiting")
+	if runErr != nil {
+		os.Exit(1)
+	}
 }
 
 func getPublicFolder() fs.FS {

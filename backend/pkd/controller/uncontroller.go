@@ -13,7 +13,9 @@
 package controller
 
 import (
+	"log"
 	"net/http"
+	"react-and-go/pkd/appuser"
 	unbody "react-and-go/pkd/controller/unmodel"
 	notification "react-and-go/pkd/notification"
 	unmodel "react-and-go/pkd/notification/model"
@@ -21,15 +23,52 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func isAuthorizedUserUuid(requestedUserUuid string, authenticatedUserUuid string) bool {
+	return len(authenticatedUserUuid) > 0 && requestedUserUuid == authenticatedUserUuid
+}
+
+func getAuthenticatedUserUuid(c *gin.Context) (string, bool) {
+	username, ok := getAuthenticatedUsername(c)
+	if !ok {
+		return "", false
+	}
+	userUuid, err := appuser.FindUserUuidByUsername(username)
+	if err != nil || len(userUuid) == 0 {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, unbody.UnResponse{Message: "Unauthorized"})
+		return "", false
+	}
+	if !isAuthorizedUserUuid(c.Param("useruuid"), userUuid) {
+		c.AbortWithStatusJSON(http.StatusForbidden, unbody.UnResponse{Message: "Forbidden"})
+		return "", false
+	}
+	return userUuid, true
+}
+
 func getNewUserNotifications(c *gin.Context) {
-	userUuid := c.Param("useruuid")
-	myNotifications := notification.LoadNotifications(userUuid, true)
+	userUuid, ok := getAuthenticatedUserUuid(c)
+	if !ok {
+		return
+	}
+	myNotifications, err := notification.LoadNotifications(userUuid, true)
+	if err != nil {
+		log.Printf("getNewUserNotifications: %v\n", err)
+		c.JSON(http.StatusInternalServerError, unbody.UnResponse{Message: "Failed."})
+		return
+	}
 	c.JSON(http.StatusOK, mapToUnResponses(myNotifications))
 }
 
 func getCurrentUserNotifications(c *gin.Context) {
-	userUuid := c.Param("useruuid")
-	myNotifications := notification.LoadNotifications(userUuid, false)
+	userUuid, ok := getAuthenticatedUserUuid(c)
+	if !ok {
+		return
+	}
+	myNotifications, err := notification.LoadNotifications(userUuid, false)
+	if err != nil {
+		log.Printf("getCurrentUserNotifications: %v\n", err)
+		c.JSON(http.StatusInternalServerError, unbody.UnResponse{Message: "Failed."})
+		return
+	}
 	c.JSON(http.StatusOK, mapToUnResponses(myNotifications))
 }
 

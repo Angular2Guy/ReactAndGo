@@ -42,31 +42,39 @@ func StoreNotifications(notificationMsgs *[]NotificationMsg) error {
 	})
 }
 
-func LoadNotifications(userUuid string, newNotifications bool) []unmodel.UserNotification {
+func LoadNotifications(userUuid string, newNotifications bool) ([]unmodel.UserNotification, error) {
 	var userNotifications []unmodel.UserNotification
-	if newNotifications {
-		database.DB.Transaction(func(tx *gorm.DB) error {
-			tx.Where("user_uuid = ? and notification_send = ?", userUuid, !newNotifications).Order("timestamp desc").Find(&userNotifications)
-			for _, userNotification := range userNotifications {
-				userNotification.NotificationSend = true
-				tx.Save(&userNotification)
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if newNotifications {
+			if err := tx.Where("user_uuid = ? and notification_send = ?", userUuid, false).Order("timestamp desc").Find(&userNotifications).Error; err != nil {
+				return err
 			}
-			return nil
-		})
-	} else {
-		database.DB.Transaction(func(tx *gorm.DB) error {
-			tx.Where("user_uuid = ?", userUuid).Order("timestamp desc").Find(&userNotifications)
-			var myUserNotifications []unmodel.UserNotification
-			for index, userNotification := range userNotifications {
-				if index < 10 {
-					myUserNotifications = append(myUserNotifications, userNotification)
-					continue
+			for index := range userNotifications {
+				userNotifications[index].NotificationSend = true
+				if err := tx.Save(&userNotifications[index]).Error; err != nil {
+					return err
 				}
-				tx.Delete(&userNotification)
 			}
-			userNotifications = myUserNotifications
-			return nil
-		})
+		} else {
+			if err := tx.Where("user_uuid = ?", userUuid).Order("timestamp desc").Find(&userNotifications).Error; err != nil {
+				return err
+			}
+			if len(userNotifications) > 10 {
+				var ids []int64
+				for _, userNotification := range userNotifications[10:] {
+					ids = append(ids, userNotification.ID)
+				}
+				if err := tx.Delete(&unmodel.UserNotification{}, ids).Error; err != nil {
+					return err
+				}
+				userNotifications = userNotifications[:10]
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		log.Printf("Error loading notifications for %v: %v\n", userUuid, err)
+		return nil, err
 	}
-	return userNotifications
+	return userNotifications, nil
 }

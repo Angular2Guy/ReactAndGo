@@ -13,14 +13,25 @@
 package controller
 
 import (
+	"log"
 	"net/http"
 	postcode "react-and-go/pkd/postcode"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
 
 func getCountyDataByIdWithTimeSlots(c *gin.Context) {
-	myPostcode := c.Param("postcode")
-	myCountyData := postcode.FindCountyTimeSlotByPostcode(myPostcode)
+	myPostcode := strings.TrimSpace(c.Param("postcode"))
+	if !validatePostcode(myPostcode) {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid request."})
+		return
+	}
+	myCountyData, err := postcode.FindCountyTimeSlotByPostcode(myPostcode)
+	if err != nil {
+		log.Printf("getCountyDataByIdWithTimeSlots: %v\n", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed."})
+		return
+	}
 	c.JSON(http.StatusOK, myCountyData)
 }

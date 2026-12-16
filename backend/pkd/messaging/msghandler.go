@@ -14,15 +14,30 @@ package messaging
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
+	"math"
 	"math/rand"
 	"os"
 	"react-and-go/pkd/gasstation"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+)
+
+const (
+	connectTimeout       = 5 * time.Second
+	connectWaitTimeout   = connectTimeout + 5*time.Second
+	maxReconnectInterval = 5 * time.Second
+	keepAlive            = 5 * time.Second
+	pingTimeout          = 2 * time.Second
+	publishTimeout       = 5 * time.Second
+	maxPriceMilli        = 10000
+	maxFutureTimeSkew    = 24 * time.Hour
+	gasPriceTopicEnv     = "MSG_GAS_PRICE_TOPIC"
 )
 
 type PriceUpdates struct {
@@ -35,11 +50,11 @@ type PriceUpdates struct {
 	E10_delta    float64
 }
 
-var updatePricesMutex sync.Mutex
-
-var client mqtt.Client
-
-var randSource = rand.NewSource(time.Now().UnixNano())
+var (
+	clientMu    sync.RWMutex
+	lifecycleMu sync.Mutex
+	client      mqtt.Client
+)
 
 var gasPriceMsgHandler mqtt.MessageHandler = func(client mqtt.Client, msg mqtt.Message) {
 	//fmt.Printf("Message: %s received on topic: %s size: %d\n", msg.Payload(), msg.Topic(), len(msg.Payload()))
@@ -51,124 +66,241 @@ var gasPriceMsgHandler mqtt.MessageHandler = func(client mqtt.Client, msg mqtt.M
 }
 
 var messagePubHandler mqtt.MessageHandler = func(client mqtt.Client, msg mqtt.Message) {
-	log.Printf("Message %s received on topic %s\n", msg.Payload(), msg.Topic())
+	log.Printf("Message received on topic %s size: %d\n", msg.Topic(), len(msg.Payload()))
 }
 
 var connectHandler mqtt.OnConnectHandler = func(client mqtt.Client) {
 	log.Println("Connected")
-	msgGasPriceTopic := os.Getenv("MSG_GAS_PRICE_TOPIC")
-	subscribeToTopic(msgGasPriceTopic)
+	subscribeToTopic(client, os.Getenv(gasPriceTopicEnv))
 }
 
 var connectionLostHandler mqtt.ConnectionLostHandler = func(client mqtt.Client, err error) {
-	log.Printf("Connection Lost: %s\n", err.Error())
-	client.Disconnect(0)
+	log.Printf("Connection Lost: %v. Automatic reconnect enabled.\n", err)
+}
+
+func getClient() mqtt.Client {
+	clientMu.RLock()
+	defer clientMu.RUnlock()
+	return client
 }
 
 func Start() {
-	msgServerUrl := os.Getenv("MSG_PARAMS")
-	msgClientId := os.Getenv("MSG_CLIENT_ID")
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+
+	msgServerUrl := strings.TrimSpace(os.Getenv("MSG_PARAMS"))
+	msgClientId := strings.TrimSpace(os.Getenv("MSG_CLIENT_ID"))
 	msgServerUser := os.Getenv("MSG_SERVER_USER")
 	msgServerPwd := os.Getenv("MSG_SERVER_PWD")
+	if len(msgServerUrl) == 0 {
+		log.Printf("MQTT broker URL (%s) is not configured\n", "MSG_PARAMS")
+		return
+	}
 	options := mqtt.NewClientOptions()
 	options.AddBroker(msgServerUrl)
 	options.SetClientID(msgClientId)
 	options.SetUsername(msgServerUser)
 	options.SetPassword(msgServerPwd)
 	options.SetDefaultPublishHandler(messagePubHandler)
-	options.OnConnect = connectHandler
-	options.OnConnectionLost = connectionLostHandler
+	options.SetOnConnectHandler(connectHandler)
+	options.SetConnectionLostHandler(connectionLostHandler)
+	options.SetAutoReconnect(true)
+	options.SetMaxReconnectInterval(maxReconnectInterval)
+	options.SetConnectTimeout(connectTimeout)
+	options.SetKeepAlive(keepAlive)
+	options.SetPingTimeout(pingTimeout)
 
-	client = mqtt.NewClient(options)
-	token := client.Connect()
-	if token.Wait() && token.Error() != nil {
-		log.Printf("Connection failed: %v\n", token.Error())
-	} else {
-		log.Printf("Connected to: %v id: %v\n", msgServerUrl, msgClientId)
+	newClient := mqtt.NewClient(options)
+	clientMu.Lock()
+	oldClient := client
+	client = newClient
+	clientMu.Unlock()
+	if oldClient != nil {
+		oldClient.Disconnect(0)
 	}
+	connectClient(newClient)
+	log.Printf("MQTT client configured for: %v id: %v\n", msgServerUrl, msgClientId)
+}
 
-	msgGasPriceTopic := os.Getenv("MSG_GAS_PRICE_TOPIC")
-	subscribeToTopic(msgGasPriceTopic)
+func connectClient(c mqtt.Client) {
+	token := c.Connect()
+	if !token.WaitTimeout(connectWaitTimeout) {
+		log.Printf("Connection attempt timed out after %v\n", connectWaitTimeout)
+		return
+	}
+	if err := token.Error(); err != nil {
+		log.Printf("Connection failed: %v\n", err)
+	} else {
+		log.Printf("Connected to MQTT broker\n")
+	}
 }
 
 func Stop() {
-	client.Disconnect(1000)
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+
+	clientMu.Lock()
+	c := client
+	client = nil
+	clientMu.Unlock()
+	if c != nil {
+		c.Disconnect(1000)
+	}
 }
 
-func SendMsg(msg string) {
-	msgGasPriceTopic := os.Getenv("MSG_GAS_PRICE_TOPIC")
-	client.Publish(msgGasPriceTopic, 0, false, msg)
+func SendMsg(msg string) error {
+	c := getClient()
+	if c == nil {
+		return fmt.Errorf("mqtt client is not initialized")
+	}
+	if !c.IsConnected() || !c.IsConnectionOpen() {
+		return fmt.Errorf("mqtt client is not connected")
+	}
+	msgGasPriceTopic := strings.TrimSpace(os.Getenv(gasPriceTopicEnv))
+	if len(msgGasPriceTopic) == 0 {
+		return fmt.Errorf("mqtt topic is not configured")
+	}
+	token := c.Publish(msgGasPriceTopic, 0, false, msg)
+	if !token.WaitTimeout(publishTimeout) {
+		return fmt.Errorf("mqtt publish timed out")
+	}
+	if err := token.Error(); err != nil {
+		return fmt.Errorf("mqtt publish failed: %w", err)
+	}
+	return nil
 }
 
 func ConnectionCheck() {
-	if !client.IsConnected() || !client.IsConnectionOpen() {
-		log.Printf("Trying to reconnect. IsConnected: %v IsConnectionOpen: %v\n", client.IsConnected(), client.IsConnectionOpen())
-		client.Disconnect(0)
-		Start()
-	}
-	//log.Printf("ConnectionCheck() done.\n")
-}
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
 
-func HandlePriceUpdate(msgArr *[]byte, topicName string) {
-	var priceUpdateRawMap map[string]json.RawMessage
-	if err := json.Unmarshal(*msgArr, &priceUpdateRawMap); err != nil {
-		log.Printf("Message: %s received on topic: %s size: %d\n", msgArr, topicName, len(*msgArr))
-		log.Printf("Unmarshal failed: %v\n", err.Error())
+	c := getClient()
+	if c == nil {
 		return
 	}
-	priceUpdateMap := make(map[string]PriceUpdates)
+	if c.IsConnected() {
+		return
+	}
+	log.Printf("MQTT connection lost, trying to reconnect\n")
+	connectClient(c)
+}
+
+func parsePriceUpdatePayload(msgArr *[]byte) ([]gasstation.GasStationPrices, error) {
+	var priceUpdateRawMap map[string]json.RawMessage
+	if err := json.Unmarshal(*msgArr, &priceUpdateRawMap); err != nil {
+		return nil, fmt.Errorf("unmarshal failed: %w", err)
+	}
+	var myGasStationPrices []gasstation.GasStationPrices
 	for key, value := range priceUpdateRawMap {
 		myPriceUpdates := PriceUpdates{Useconds: 0, Diesel: "0", E5: "0", E10: "0", Diesel_delta: 0, E5_delta: 0, E10_delta: 0}
 		if err := json.Unmarshal(value, &myPriceUpdates); err != nil {
-			log.Printf("PriceUpdate: %v\n", string(value))
-			log.Printf("Unmarshal failed: %v\n", err)
-		} else {
-			myPriceUpdates.Diesel = json.Number(strings.TrimSpace(strings.ReplaceAll(myPriceUpdates.Diesel.String(), ".", "")))
-			myPriceUpdates.E5 = json.Number(strings.TrimSpace(strings.ReplaceAll(myPriceUpdates.E5.String(), ".", "")))
-			myPriceUpdates.E10 = json.Number(strings.TrimSpace(strings.ReplaceAll(myPriceUpdates.E10.String(), ".", "")))
-			priceUpdateMap[key] = myPriceUpdates
+			log.Printf("Skipping station %v: unmarshal failed: %v\n", key, err)
+			continue
 		}
+		if err := validatePriceUpdateTimestamp(myPriceUpdates.Useconds); err != nil {
+			log.Printf("Skipping station %v: %v\n", key, err)
+			continue
+		}
+		diesel, err := parsePriceUpdateValue(myPriceUpdates.Diesel)
+		if err != nil {
+			log.Printf("Skipping station %v: diesel %v\n", key, err)
+			continue
+		}
+		e5, err := parsePriceUpdateValue(myPriceUpdates.E5)
+		if err != nil {
+			log.Printf("Skipping station %v: e5 %v\n", key, err)
+			continue
+		}
+		e10, err := parsePriceUpdateValue(myPriceUpdates.E10)
+		if err != nil {
+			log.Printf("Skipping station %v: e10 %v\n", key, err)
+			continue
+		}
+		myGasStationPrices = append(myGasStationPrices, gasstation.GasStationPrices{
+			GasStationID: key,
+			E5:           e5,
+			E10:          e10,
+			Diesel:       diesel,
+			Timestamp:    time.Unix(myPriceUpdates.Useconds, 0),
+		})
 	}
-	//log.Default().Printf("PriceUpdateMap: %v", priceUpdateMap)
-	var myGasStationPrices []gasstation.GasStationPrices
-	for key, value := range priceUpdateMap {
-		myGasStationPrice := gasstation.GasStationPrices{GasStationID: key, E5: int(convertJsonNumberToInt(value.E5)), E10: int(convertJsonNumberToInt(value.E10)),
-			Diesel: int(convertJsonNumberToInt(value.Diesel)), Timestamp: time.Unix(value.Useconds, 0)}
-		if len(strings.TrimSpace(os.Getenv("MSG_MESSAGES"))) > 3 {
-			myGasStationPrice = scramblePrices(myGasStationPrice)
+	return myGasStationPrices, nil
+}
+
+func validatePriceUpdateTimestamp(useconds int64) error {
+	if useconds <= 0 {
+		return fmt.Errorf("invalid timestamp: %d", useconds)
+	}
+	if time.Unix(useconds, 0).After(time.Now().Add(maxFutureTimeSkew)) {
+		return fmt.Errorf("timestamp is in the future: %d", useconds)
+	}
+	return nil
+}
+
+func parsePriceUpdateValue(value json.Number) (int, error) {
+	rawValue := strings.TrimSpace(string(value))
+	if len(rawValue) == 0 {
+		return 0, fmt.Errorf("empty price")
+	}
+	rawValue = strings.ReplaceAll(rawValue, ",", ".")
+	parsedValue, err := strconv.ParseFloat(rawValue, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid price %q: %w", string(value), err)
+	}
+	if math.IsNaN(parsedValue) || math.IsInf(parsedValue, 0) {
+		return 0, fmt.Errorf("invalid price %q", string(value))
+	}
+	if parsedValue < 0 {
+		return 0, fmt.Errorf("negative price %q", string(value))
+	}
+	scaledValue := math.Round(parsedValue * 1000)
+	if scaledValue > maxPriceMilli {
+		return 0, fmt.Errorf("price %q is out of range", string(value))
+	}
+	return int(scaledValue), nil
+}
+
+func HandlePriceUpdate(msgArr *[]byte, topicName string) {
+	myGasStationPrices, err := parsePriceUpdatePayload(msgArr)
+	if err != nil {
+		log.Printf("Price update on topic: %s size: %d could not be parsed: %v\n", topicName, len(*msgArr), err)
+		return
+	}
+	if len(myGasStationPrices) == 0 {
+		log.Printf("Price update on topic: %s contained no valid price updates\n", topicName)
+		return
+	}
+	if len(strings.TrimSpace(os.Getenv("MSG_MESSAGES"))) > 3 {
+		for index := range myGasStationPrices {
+			myGasStationPrices[index] = scramblePrices(myGasStationPrices[index])
 		}
-		myGasStationPrices = append(myGasStationPrices, myGasStationPrice)
 	}
 	//log.Printf("GasStationPrices: %v", myGasStationPrices)
 	log.Printf("Priceupdates received: %v", len(myGasStationPrices))
-	updatePricesMutex.Lock()
-	log.Printf("Priceupdates started: %v", len(myGasStationPrices))
 	gasstation.UpdatePrice(&myGasStationPrices)
-	updatePricesMutex.Unlock()
 }
 
-func subscribeToTopic(topicName string) {
-	token := client.Subscribe(topicName, 1, gasPriceMsgHandler)
-	if token.Wait() && token.Error() != nil {
-		log.Printf("Topic subription to topic: %v failed: %v", topicName, token.Error().Error())
+func subscribeToTopic(c mqtt.Client, topicName string) {
+	topicName = strings.TrimSpace(topicName)
+	if len(topicName) == 0 {
+		log.Printf("MQTT topic (%v) is not configured\n", gasPriceTopicEnv)
+		return
+	}
+	token := c.Subscribe(topicName, 1, gasPriceMsgHandler)
+	if !token.WaitTimeout(connectTimeout) {
+		log.Printf("Topic subscription to topic: %v timed out", topicName)
+		return
+	}
+	if err := token.Error(); err != nil {
+		log.Printf("Topic subscription to topic: %v failed: %v", topicName, err)
 	} else {
 		log.Printf("Subscribed to topic %s\n", topicName)
 	}
 }
 
-func convertJsonNumberToInt(value json.Number) int64 {
-	var result int64 = 0
-	var err error
-	if result, err = value.Int64(); err != nil {
-		log.Printf("Failed to convert: %v", value)
-	}
-	return result
-}
-
 // to have new test prices every time
 func scramblePrices(myGasStationPrices gasstation.GasStationPrices) gasstation.GasStationPrices {
-	r1 := rand.New(randSource)
-	scrambleValue := r1.Intn(20) - 10
+	scrambleValue := rand.Intn(20) - 10
 	//log.Printf("ScrambleValue: %v", scrambleValue)
 	myGasStationPrices.E10 = myGasStationPrices.E10 + scrambleValue
 	myGasStationPrices.E5 = myGasStationPrices.E5 + scrambleValue

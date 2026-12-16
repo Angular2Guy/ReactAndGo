@@ -13,6 +13,8 @@
 package appuser
 
 import (
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	aumodel "react-and-go/pkd/appuser/aumodel"
@@ -67,6 +69,14 @@ func FindAllUsers() []aumodel.AppUser {
 	return result
 }
 
+func FindUserUuidByUsername(username string) (string, error) {
+	var appUser aumodel.AppUser
+	if err := database.DB.Select("uuid").Where("username = ?", username).First(&appUser).Error; err != nil {
+		return "", err
+	}
+	return appUser.Uuid, nil
+}
+
 func StoreUserLogout(username string, uuid string) []token.LoggedOutUserOut {
 	database.DB.Delete("last_logout < ?", time.Now().Add(-4*time.Minute))
 	loggedOutUser := aumodel.LoggedOutUser{Username: username, Uuid: uuid, LastLogout: time.Now()}
@@ -106,94 +116,117 @@ func Login(appUserIn AppUserIn) (string, int, int32, string, float64, float64, f
 }
 
 func Signin(appUserIn AppUserIn) DbResult {
-	var result DbResult = Invalid
 	if len(appUserIn.Username) < 4 || len(appUserIn.Password) < 8 {
-		return result
+		return Invalid
 	}
-	err := database.DB.Transaction(func(tx *gorm.DB) error {
+	passwordHash, err := generatePasswordHash(appUserIn.Password)
+	if err != nil {
+		return Failed
+	}
+	result := Ok
+	err = database.DB.Transaction(func(tx *gorm.DB) error {
 		var appUser aumodel.AppUser
 		//check usernames
-		if err := tx.Where("username = ?", appUserIn.Username).First(&appUser); err.Error == nil {
+		err := tx.Where("username = ?", appUserIn.Username).First(&appUser).Error
+		if err == nil {
 			result = UsernameTaken
 			return nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
 		}
 		//generate uuid
 		myUuid, err := uuid.NewRandom()
 		if err != nil {
-			result = Failed
-			return nil
+			return err
 		}
-		appUser.Username = appUserIn.Username
-		appUser.Password = string(generatePasswordHash(appUserIn.Password))
-		appUser.Uuid = myUuid.String()
-		appUser.LangKey = string(appUserIn.Language)
-		tx.Save(&appUser)
+		newUser := aumodel.AppUser{Username: appUserIn.Username, Password: passwordHash, Uuid: myUuid.String(), LangKey: string(appUserIn.Language)}
+		if err := tx.Create(&newUser).Error; err != nil {
+			return err
+		}
 		return nil
 	})
 	if err != nil {
-		result = Failed
-	} else if result == Invalid {
-		result = Ok
+		log.Printf("Signin failed for username %v: %v\n", appUserIn.Username, err)
+		return Failed
 	}
 	return result
 }
 
 func StoreLocationAndRadius(appUserIn AppUserIn) DbResult {
-	result := Invalid
-	database.DB.Transaction(func(tx *gorm.DB) error {
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		var appUser aumodel.AppUser
-		if err := tx.Where("username = ?", appUserIn.Username).Find(&appUser); err.Error == nil {
-			appUser.Longitude = appUserIn.Longitude
-			appUser.Latitude = appUserIn.Latitude
-			appUser.SearchRadius = appUserIn.SearchRadius
-			appUser.PostCode = appUserIn.PostCode
-			tx.Save(&appUser)
-			result = Ok
+		if err := tx.Where("username = ?", appUserIn.Username).First(&appUser).Error; err != nil {
+			return err
 		}
-		return nil
+		appUser.Longitude = appUserIn.Longitude
+		appUser.Latitude = appUserIn.Latitude
+		appUser.SearchRadius = appUserIn.SearchRadius
+		appUser.PostCode = appUserIn.PostCode
+		return tx.Save(&appUser).Error
 	})
-	return result
+	if err != nil {
+		log.Printf("StoreLocationAndRadius failed for username %v: %v\n", appUserIn.Username, err)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return Invalid
+		}
+		return Failed
+	}
+	return Ok
+}
+
+func parseTargetPrice(value string) (int, error) {
+	targetPrice, err := strconv.ParseInt(strings.ReplaceAll(strings.TrimSpace(value), ".", ""), 10, 32)
+	if err != nil {
+		return 0, err
+	}
+	if targetPrice < 0 {
+		return 0, fmt.Errorf("target price must not be negative: %v", value)
+	}
+	return int(targetPrice), nil
 }
 
 func StoreTargetPrices(appTargetIn AppTargetIn) DbResult {
-	result := Invalid
-	database.DB.Transaction(func(tx *gorm.DB) error {
+	targetDiesel, err := parseTargetPrice(appTargetIn.TargetDiesel)
+	if err != nil {
+		log.Printf("Invalid TargetDiesel: %v, %v\n", appTargetIn.TargetDiesel, err)
+		return Invalid
+	}
+	targetE10, err := parseTargetPrice(appTargetIn.TargetE10)
+	if err != nil {
+		log.Printf("Invalid TargetE10: %v, %v\n", appTargetIn.TargetE10, err)
+		return Invalid
+	}
+	targetE5, err := parseTargetPrice(appTargetIn.TargetE5)
+	if err != nil {
+		log.Printf("Invalid TargetE5: %v, %v\n", appTargetIn.TargetE5, err)
+		return Invalid
+	}
+	err = database.DB.Transaction(func(tx *gorm.DB) error {
 		var appUser aumodel.AppUser
-		var txError error = nil
-		if err := tx.Where("username = ?", appTargetIn.Username).Find(&appUser); err.Error == nil {
-			if targetPrice, err := strconv.ParseInt(strings.ReplaceAll(appTargetIn.TargetDiesel, ".", ""), 10, 32); err == nil {
-				appUser.TargetDiesel = int(targetPrice)
-			} else {
-				log.Printf("TargetDiesel: %v\n", appTargetIn.TargetDiesel)
-				txError = err
-			}
-			if targetPrice, err := strconv.ParseInt(strings.ReplaceAll(appTargetIn.TargetE10, ".", ""), 10, 32); err == nil {
-				appUser.TargetE10 = int(targetPrice)
-			} else {
-				log.Printf("TargetE10: %v\n", appTargetIn.TargetE10)
-				txError = err
-			}
-			if targetPrice, err := strconv.ParseInt(strings.ReplaceAll(appTargetIn.TargetE5, ".", ""), 10, 32); err == nil {
-				appUser.TargetE5 = int(targetPrice)
-			} else {
-				log.Printf("TargetE5: %v\n", appTargetIn.TargetE5)
-				txError = err
-			}
-			if txError == nil {
-				tx.Save(&appUser)
-				result = Ok
-			}
+		if err := tx.Where("username = ?", appTargetIn.Username).First(&appUser).Error; err != nil {
+			return err
 		}
-		return txError
+		appUser.TargetDiesel = targetDiesel
+		appUser.TargetE10 = targetE10
+		appUser.TargetE5 = targetE5
+		return tx.Save(&appUser).Error
 	})
-	return result
+	if err != nil {
+		log.Printf("StoreTargetPrices failed for username %v: %v\n", appTargetIn.Username, err)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return Invalid
+		}
+		return Failed
+	}
+	return Ok
 }
 
-func generatePasswordHash(password string) []byte {
-	passwordSlice := []byte(password)
-	hashValue, err := bcrypt.GenerateFromPassword(passwordSlice, bcrypt.DefaultCost)
+func generatePasswordHash(password string) (string, error) {
+	hashValue, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		log.Printf("GenerateFromPassword failed: %v\n", err.Error())
+		return "", err
 	}
-	return hashValue
+	return string(hashValue), nil
 }

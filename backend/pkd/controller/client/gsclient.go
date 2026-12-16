@@ -23,8 +23,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/gin-gonic/gin"
 )
 
 type gsResponse struct {
@@ -52,7 +50,7 @@ type gsStations struct {
 	PostCode    int     `json:"postCode"`
 }
 
-func UpdateGasStations(c *gin.Context) {
+func UpdateGasStations() error {
 	year := time.Now().AddDate(0, 0, -2).Year()
 	month := time.Now().AddDate(0, 0, -2).Month()
 	day := time.Now().AddDate(0, 0, -2).Day()
@@ -62,33 +60,35 @@ func UpdateGasStations(c *gin.Context) {
 		url := fmt.Sprintf("https://dev.azure.com/tankerkoenig/362e70d1-bafa-4cf7-a346-1f3613304973/_apis/git/repositories/0d6e7286-91e4-402c-af56-fa75be1f223d/Items?path=/stations/%04d/%02d/%04d-%02d-%02d-stations.csv"+
 			"&recursionLevel=0&includeContentMetadata=true&versionDescriptor.version=master&versionDescriptor.versionOptions=0&versionDescriptor.versionType=0&includeContent=true&resolveLfs=true", year, month, year, month, day)
 	*/
-	//fmt.Printf("Url: %v\n", url)
-	response, err := http.Get(url)
+	client := http.Client{
+		Timeout: 2 * time.Minute,
+	}
+	response, err := client.Get(url)
 	if err != nil {
-		log.Printf("Request failed: %v, %v\n", url, err)
-		return
+		log.Printf("Gas station request failed: %v\n", err)
+		return fmt.Errorf("gas station request failed: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		log.Printf("Request failed with status: %v\n", response.Status)
-		return
+		return fmt.Errorf("gas station request failed with status: %v", response.Status)
 	}
 	reader := csv.NewReader(response.Body)
 	rows, err := reader.ReadAll()
 	if err != nil {
-		log.Println("Cannot read request body:", err)
-		return
+		log.Printf("Cannot read request body: %v\n", err)
+		return fmt.Errorf("cannot read gas station response: %w", err)
 	}
 	gasStationImports, err := convertCsvToGasStationImports(&rows)
 	if err != nil {
 		log.Printf("Cannot parse gas station import: %v\n", err)
-		return
+		return fmt.Errorf("cannot parse gas station import: %w", err)
 	}
 	log.Printf("Result: %v\n", len(gasStationImports))
 	//log.Default().Fatalf("Result: GasStationImport {\nUuid: %v\nStationName: %v\nBrand: %v\nStreet: %v\nHouseNumber: %v\nPostCode: %v\nCity: %v\nLatitude: %v\nLongitude: %v\nFirstActive: %v\nOpeningTimesJson: %v\n",
 	//	gasStationImports[0].Uuid, gasStationImports[0].StationName, gasStationImports[0].Brand, gasStationImports[0].Street, gasStationImports[0].HouseNumber, gasStationImports[0].PostCode, gasStationImports[0].City,
 	//	gasStationImports[0].Latitude, gasStationImports[0].Longitude, gasStationImports[0].FirstActive, gasStationImports[0].OpeningTimesJson)
-	gasstation.UpdateGasStations(&gasStationImports)
+	return gasstation.UpdateGasStations(&gasStationImports)
 }
 
 func convertCsvToGasStationImports(rows *[][]string) ([]gasstation.GasStationImport, error) {
@@ -132,12 +132,12 @@ func convertCsvToGasStationImports(rows *[][]string) ([]gasstation.GasStationImp
 	return result, nil
 }
 
-func UpdateGsPrices1(c *gin.Context) {
+func UpdateGsPrices1() error {
 	var latitude = 52.521
 	var longitude = 13.438
 	var radiusKM = 10.0
 	apikey := os.Getenv("APIKEY1")
-	UpdateGsPrices(latitude, longitude, radiusKM, apikey)
+	return UpdateGsPrices(latitude, longitude, radiusKM, apikey)
 }
 
 func UpdateGsPrices(latitude float64, longitude float64, radiusKM float64, apikey string) error {
