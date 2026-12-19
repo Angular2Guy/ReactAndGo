@@ -11,13 +11,11 @@
     limitations under the License.
 */
 import * as React from 'react';
-import { Box, Tab, Tabs } from '@mui/material';
-import { useEffect, useState, type SyntheticEvent } from 'react';
-import DataTable, { type TableDataRow } from '../data-table/data-table';
-import GsMap from '../gs-map/gs-map';
+import { Box, CircularProgress, Tab, Tabs } from '@mui/material';
+import { lazy, Suspense, useEffect, useState, type SyntheticEvent } from 'react';
+import type { TableDataRow } from '../data-table/data-table';
 import GlobalState from '../GlobalState';
 //import styles from './main.module.css';
-import Chart from '../chart/chart';
 import { useNavigate } from 'react-router';
 import { fetchGasStations, fetchPriceAvgs, fetchTimeSlots, fetchUserNotifications } from '../api/http-client';
 import { type TimeSlot } from '../model/time-slot-response';
@@ -25,6 +23,24 @@ import { type GsValue } from '../model/gs-point';
 import { type MyDataJson } from '../model/my-data-json';
 import { useAtom } from "jotai";
 import { useTranslation } from 'react-i18next';
+
+const loadDataTable = () => import('../data-table/data-table');
+const loadChart = () => import('../chart/chart');
+const loadGsMap = () => import('../gs-map/gs-map');
+const DataTable = lazy(loadDataTable);
+const Chart = lazy(loadChart);
+const GsMap = lazy(loadGsMap);
+
+const prefetchTab = (tab: number) => {
+  if (tab === 1) {
+    void loadChart();
+    void loadDataTable();
+  } else if (tab === 2) {
+    void loadGsMap();
+  } else {
+    void loadDataTable();
+  }
+};
 
 export default function Main() {
   const navigate = useNavigate();
@@ -133,17 +149,19 @@ export default function Main() {
 
   return (<Box sx={{ width: '100%' }}>
     <Tabs value={value} onChange={handleTabChange} centered={true}>
-      <Tab label={t('table.currentPrices')} />
-      <Tab label={t('table.lastPriceMatches')} />
-      <Tab label={t('table.currentPriceMap')} />
-    </Tabs>    
-    {value === 0 &&
-       <DataTable diesel={t('table.diesel')} e10={t('table.e10')} e5={t('table.e5')} location={t('table.location')} showAverages={true} time={t('table.time')} rows={rows}></DataTable>}    
-    {value === 1 &&
-      <Chart timeSlots={avgTimeSlots}></Chart>}      
-    {value === 1 &&
-      <DataTable diesel={t('table.diesel')} e10={t('table.e10')} e5={t('table.e5')} location={t('table.location')} showAverages={true} time={t('table.time')} rows={rows}></DataTable>}      
-    {value === 2 &&
-      <GsMap gsValues={gsValues} center={globalUserDataState}></GsMap>}      
+      <Tab label={t('table.currentPrices')} onMouseEnter={() => prefetchTab(0)} />
+      <Tab label={t('table.lastPriceMatches')} onMouseEnter={() => prefetchTab(1)} />
+      <Tab label={t('table.currentPriceMap')} onMouseEnter={() => prefetchTab(2)} />
+    </Tabs>
+    <Suspense fallback={<Box sx={{ display: 'flex', justifyContent: 'center', p: 2 }}><CircularProgress /></Box>}>
+      {value === 0 &&
+         <DataTable diesel={t('table.diesel')} e10={t('table.e10')} e5={t('table.e5')} location={t('table.location')} showAverages={true} time={t('table.time')} rows={rows}></DataTable>}    
+      {value === 1 &&
+        <Chart timeSlots={avgTimeSlots}></Chart>}      
+      {value === 1 &&
+        <DataTable diesel={t('table.diesel')} e10={t('table.e10')} e5={t('table.e5')} location={t('table.location')} showAverages={true} time={t('table.time')} rows={rows}></DataTable>}      
+      {value === 2 &&
+        <GsMap gsValues={gsValues} center={globalUserDataState}></GsMap>}      
+    </Suspense>
   </Box>);
 }

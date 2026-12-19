@@ -16,10 +16,11 @@ import Header from '../header/header';
 import Main from '../main/main';
 import { useAtom } from "jotai";
 import GlobalState from '../GlobalState';
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { useNavigate } from 'react-router';
-import LocationModal from '../location-modal/location-modal';
-import TargetPriceModal from '../target-price-modal/target-price-modal';
+
+const LocationModal = lazy(() => import('../location-modal/location-modal'));
+const TargetPriceModal = lazy(() => import('../target-price-modal/target-price-modal'));
 
 export interface TodoItem1 {
   name: string;
@@ -29,6 +30,8 @@ export interface TodoItem1 {
 function MainContainer() {
   const [globalJwtTokenState, setGlobalJwtTokenState] = useAtom(GlobalState.jwtTokenState);
   const [globalUserUuidState, setGlobalUserUuidState] = useAtom(GlobalState.userUuidState);
+  const [locationModalState] = useAtom(GlobalState.locationModalState);
+  const [targetPriceModalState] = useAtom(GlobalState.targetPriceModalState);
   const navigate = useNavigate();
   
   
@@ -41,8 +44,10 @@ function MainContainer() {
   return (
     <div className="App">      
       <Header/>      
-      <LocationModal/>
-      <TargetPriceModal/>
+      <Suspense fallback={null}>
+        {locationModalState && <LocationModal/>}
+        {targetPriceModalState && <TargetPriceModal/>}
+      </Suspense>
       <Main/>      
     </div>
   );
