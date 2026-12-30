@@ -27,6 +27,18 @@ interface UserResponse {
 
 let jwtToken = '';
 let tokenIntervalRef: ReturnType<typeof setInterval>;
+
+const isAuthError = (status: number) => status === 401 || status === 403;
+
+const clearToken = () => {
+  jwtToken = '';
+  if (!!tokenIntervalRef) {
+    clearInterval(tokenIntervalRef);
+  }
+  /* eslint-disable-next-line no-restricted-globals */
+  self.postMessage({ Token: '', Message: 'Unauthorized' } as UserResponse);
+};
+
 const refreshToken = (myToken: string) => {
   if (!!tokenIntervalRef) {
     clearInterval(tokenIntervalRef);
@@ -38,16 +50,24 @@ const refreshToken = (myToken: string) => {
         method: 'GET',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${jwtToken}` },
       };
-      fetch('/api/appuser/refreshtoken', requestOptions).then(response => response.json() as UserResponse).then(result => {
-        if ((!result.Message && !!result.Token && result.Token.length > 10)) {
+      fetch('/api/appuser/refreshtoken', requestOptions).then(async response => {
+        if (!response.ok) {
+          if (isAuthError(response.status)) {
+            clearToken();
+          }
+          return;
+        }
+        const result = await response.json().catch(() => null) as UserResponse | null;
+        if (result && !result.Message && !!result.Token && result.Token.length > 10) {
           //console.log('Token refreshed.');
           jwtToken = result.Token;
           /* eslint-disable-next-line no-restricted-globals */
           self.postMessage(result);
         } else {
-          jwtToken = '';
-          clearInterval(tokenIntervalRef);
+          clearToken();
         }
+      }).catch(() => {
+        // network error: keep the current token and retry on the next tick
       });
     }, 45000);
   }
@@ -66,13 +86,23 @@ self.addEventListener('message', (event: MessageEvent) => {
     if (!jwtToken) {
       clearInterval(notificationIntervalRef);
       firstNotRequest = true;
+      return;
     }
     const requestOptions = {
       method: 'GET',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${jwtToken}` },
     };
     /* eslint-disable-next-line no-restricted-globals */
-    self.fetch(msgData.newNotificationUrl, requestOptions).then(result => result.json()).then(resultJson => {
+    self.fetch(msgData.newNotificationUrl, requestOptions).then(async result => {
+      if (!result.ok) {
+        if (isAuthError(result.status)) {
+          clearToken();
+          clearInterval(notificationIntervalRef);
+          firstNotRequest = true;
+        }
+        return;
+      }
+      const resultJson = await result.json().catch(() => null);
       if (!!resultJson && resultJson?.length > 0) {
         /* eslint-disable-next-line no-restricted-globals */
         self.postMessage(resultJson);
@@ -88,6 +118,8 @@ self.addEventListener('message', (event: MessageEvent) => {
           firstNotRequest = false;
         }
       }
+    }).catch(() => {
+      // network error: keep polling on the next tick
     });
   }, 60000);
 });

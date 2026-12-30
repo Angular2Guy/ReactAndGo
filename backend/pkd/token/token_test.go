@@ -37,11 +37,13 @@ func signClaims(t *testing.T, secret string, claims jwt.MapClaims) string {
 
 func validClaims() jwt.MapClaims {
 	return jwt.MapClaims{
-		TokenSub:     "alice",
-		TokenUuid:    "12345678-1234-1234-1234-123456789012",
-		TokenAuth:    "GUEST,USER",
-		TokenLastMsg: time.Now().Add(-time.Second).Unix(),
-		TokenExp:     time.Now().Add(time.Minute).Unix(),
+		TokenSub:      "alice",
+		TokenUuid:     "12345678-1234-1234-1234-123456789012",
+		TokenAuth:     "GUEST,USER",
+		TokenLastMsg:  time.Now().Add(-time.Second).Unix(),
+		TokenExp:      time.Now().Add(time.Minute).Unix(),
+		TokenIssuer:   TokenIssValue,
+		TokenAudience: TokenAudValue,
 	}
 }
 
@@ -104,6 +106,50 @@ func TestCheckTokenRejectsWrongSecret(t *testing.T) {
 	c, w := runCheckToken(HeaderBearer + " " + wrongToken)
 	if !c.IsAborted() || w.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for wrong secret, got aborted=%v status=%d", c.IsAborted(), w.Code)
+	}
+}
+
+func TestCheckTokenRejectsNonHS512Algorithms(t *testing.T) {
+	t.Setenv(JwtTokenSecret, testSecret)
+	LoggedOutUsers = nil
+
+	for name, method := range map[string]*jwt.SigningMethodHMAC{
+		"HS256": jwt.SigningMethodHS256,
+		"HS384": jwt.SigningMethodHS384,
+	} {
+		t.Run(name, func(t *testing.T) {
+			signed, err := jwt.NewWithClaims(method, validClaims()).SignedString([]byte(testSecret))
+			if err != nil {
+				t.Fatalf("failed to sign token: %v", err)
+			}
+			c, w := runCheckToken(HeaderBearer + " " + signed)
+			if !c.IsAborted() || w.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401 for %s token, got aborted=%v status=%d", name, c.IsAborted(), w.Code)
+			}
+		})
+	}
+}
+
+func TestCheckTokenRejectsInvalidIssuerAndAudience(t *testing.T) {
+	t.Setenv(JwtTokenSecret, testSecret)
+	LoggedOutUsers = nil
+
+	cases := map[string]func(jwt.MapClaims){
+		"wrong issuer":     func(c jwt.MapClaims) { c[TokenIssuer] = "someone-else" },
+		"wrong audience":   func(c jwt.MapClaims) { c[TokenAudience] = "someone-else" },
+		"missing issuer":   func(c jwt.MapClaims) { delete(c, TokenIssuer) },
+		"missing audience": func(c jwt.MapClaims) { delete(c, TokenAudience) },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			claims := validClaims()
+			mutate(claims)
+			tokenStr := signClaims(t, testSecret, claims)
+			c, w := runCheckToken(HeaderBearer + " " + tokenStr)
+			if !c.IsAborted() || w.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401, got aborted=%v status=%d", c.IsAborted(), w.Code)
+			}
+		})
 	}
 }
 

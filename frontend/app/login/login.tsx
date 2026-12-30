@@ -116,9 +116,15 @@ export function Login() {
       if (!!worker) {
         worker.addEventListener('message', (event: MessageEvent) => {
           //console.log(event.data);
-          if (!!event?.data?.Token && event?.data.Token?.length > 10) {
-            setGlobalJwtToken(event.data.Token);
-            GlobalState.jwtToken = event.data.Token;
+          if (typeof event?.data?.Token === 'string') {
+            if (event.data.Token.length > 10) {
+              setGlobalJwtToken(event.data.Token);
+              GlobalState.jwtToken = event.data.Token;
+            } else {
+              setGlobalJwtToken('');
+              GlobalState.jwtToken = '';
+              navigate('/');
+            }
           }
         });
         worker.postMessage({ jwtToken: userResponse.Token, newNotificationUrl: `/usernotification/new/${userResponse.Uuid}` } as MsgData);

@@ -41,6 +41,10 @@ const (
 	TokenUuid      = "uuid"
 	TokenExp       = "exp"
 	TokenLastMsg   = "lastmsg"
+	TokenIssuer    = "iss"
+	TokenAudience  = "aud"
+	TokenIssValue  = "react-and-go"
+	TokenAudValue  = "react-and-go-api"
 )
 
 type TokenUser struct {
@@ -71,11 +75,13 @@ func CreateToken(tokenUser TokenUser) (string, error) {
 		tokenTtl = tokenTtl * 10
 	}
 	myToken := jwt.NewWithClaims(jwt.SigningMethodHS512, jwt.MapClaims{
-		TokenSub:     tokenUser.Username,
-		TokenUuid:    myUuid.String(),
-		TokenAuth:    strings.Join(roles[:], ","),
-		TokenLastMsg: time.Now().Unix(),
-		TokenExp:     time.Now().Add(time.Second * time.Duration(tokenTtl)).Unix(),
+		TokenSub:      tokenUser.Username,
+		TokenUuid:     myUuid.String(),
+		TokenAuth:     strings.Join(roles[:], ","),
+		TokenLastMsg:  time.Now().Unix(),
+		TokenExp:      time.Now().Add(time.Second * time.Duration(tokenTtl)).Unix(),
+		TokenIssuer:   TokenIssValue,
+		TokenAudience: TokenAudValue,
 	})
 	result, err := myToken.SignedString([]byte(os.Getenv(JwtTokenSecret)))
 	return result, err
@@ -95,7 +101,7 @@ func CheckToken(c *gin.Context) {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
 		return []byte(os.Getenv(JwtTokenSecret)), nil
-	})
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS512.Alg()}), jwt.WithIssuer(TokenIssValue), jwt.WithAudience(TokenAudValue))
 
 	if err != nil {
 		log.Printf("Token error: %v\n", err.Error())

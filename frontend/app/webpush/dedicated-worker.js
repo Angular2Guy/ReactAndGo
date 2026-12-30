@@ -1,5 +1,14 @@
 let jwtToken = '';
 let tokenIntervalRef;
+const isAuthError = (status) => status === 401 || status === 403;
+const clearToken = () => {
+    jwtToken = '';
+    if (!!tokenIntervalRef) {
+        clearInterval(tokenIntervalRef);
+    }
+    /* eslint-disable-next-line no-restricted-globals */
+    self.postMessage({ Token: '', Message: 'Unauthorized' });
+};
 const refreshToken = (myToken) => {
     if (!!tokenIntervalRef) {
         clearInterval(tokenIntervalRef);
@@ -11,17 +20,25 @@ const refreshToken = (myToken) => {
                 method: 'GET',
                 headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${jwtToken}` },
             };
-            fetch('/api/appuser/refreshtoken', requestOptions).then(response => response.json()).then(result => {
-                if ((!result.Message && !!result.Token && result.Token.length > 10)) {
+            fetch('/api/appuser/refreshtoken', requestOptions).then(async (response) => {
+                if (!response.ok) {
+                    if (isAuthError(response.status)) {
+                        clearToken();
+                    }
+                    return;
+                }
+                const result = await response.json().catch(() => null);
+                if (result && !result.Message && !!result.Token && result.Token.length > 10) {
                     //console.log('Token refreshed.');
                     jwtToken = result.Token;
                     /* eslint-disable-next-line no-restricted-globals */
                     self.postMessage(result);
                 }
                 else {
-                    jwtToken = '';
-                    clearInterval(tokenIntervalRef);
+                    clearToken();
                 }
+            }).catch(() => {
+                // network error: keep the current token and retry on the next tick
             });
         }, 45000);
     }
@@ -39,23 +56,32 @@ self.addEventListener('message', (event) => {
         if (!jwtToken) {
             clearInterval(notificationIntervalRef);
             firstNotRequest = true;
+            return;
         }
         const requestOptions = {
             method: 'GET',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${jwtToken}` },
         };
         /* eslint-disable-next-line no-restricted-globals */
-        self.fetch(msgData.newNotificationUrl, requestOptions).then(result => result.json()).then(resultJson => {
-            var _a, _b, _c, _d;
+        self.fetch(msgData.newNotificationUrl, requestOptions).then(async (result) => {
+            if (!result.ok) {
+                if (isAuthError(result.status)) {
+                    clearToken();
+                    clearInterval(notificationIntervalRef);
+                    firstNotRequest = true;
+                }
+                return;
+            }
+            const resultJson = await result.json().catch(() => null);
             if (!!resultJson && (resultJson === null || resultJson === void 0 ? void 0 : resultJson.length) > 0) {
                 /* eslint-disable-next-line no-restricted-globals */
                 self.postMessage(resultJson);
                 //Notification
                 //console.log(Notification.permission);
                 if (Notification.permission === 'granted' && !firstNotRequest) {
-                    if ((resultJson === null || resultJson === void 0 ? void 0 : resultJson.length) > 0 && ((_b = (_a = resultJson[0]) === null || _a === void 0 ? void 0 : _a.Message) === null || _b === void 0 ? void 0 : _b.length) > 1 && ((_d = (_c = resultJson[0]) === null || _c === void 0 ? void 0 : _c.Title) === null || _d === void 0 ? void 0 : _d.length) > 1) {
+                    if (resultJson?.length > 0 && resultJson[0]?.Message?.length > 1 && resultJson[0]?.Title?.length > 1) {
                         for (let value of resultJson) {
-                            new Notification(value === null || value === void 0 ? void 0 : value.Title, { body: value === null || value === void 0 ? void 0 : value.Message });
+                            new Notification(value?.Title, { body: value?.Message });
                         }
                     }
                 }
@@ -63,6 +89,8 @@ self.addEventListener('message', (event) => {
                     firstNotRequest = false;
                 }
             }
+        }).catch(() => {
+            // network error: keep polling on the next tick
         });
     }, 60000);
 });
