@@ -12,7 +12,7 @@
 */
 import * as React from 'react';
 import { Box, CircularProgress, Tab, Tabs } from '@mui/material';
-import { lazy, Suspense, useEffect, useState, type SyntheticEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import type { TableDataRow } from '../data-table/data-table';
 import GlobalState from '../GlobalState';
 //import styles from './main.module.css';
@@ -42,11 +42,17 @@ const prefetchTab = (tab: number) => {
   }
 };
 
+const isAbortError = (error: unknown): boolean => {
+  return typeof error === 'object' && error !== null && 'name' in error && (error as { name?: string }).name === 'AbortError';
+}
+
 export default function Main() {
   const navigate = useNavigate();
   const { t } = useTranslation();
-  const [controller, setController] = useState(null as AbortController | null);
-  const [timer, setTimer] = useState(undefined as undefined | NodeJS.Timeout);
+  const controllerRef = useRef<AbortController | null>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const startTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const getDataRef = useRef<(newValue: number) => void>(() => undefined);
   const [value, setValue] = useState(0);
   const [first, setFirst] = useState(true);
   const [rows, setRows] = useState([] as TableDataRow[]);
@@ -58,9 +64,11 @@ export default function Main() {
 
   const handleTabChange = (event: SyntheticEvent, newValue: number) => {
     setValue(newValue);
-    clearInterval(timer);
-    getData(newValue);
-    setTimer(setInterval(() => getData(newValue), 10000));
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+    }
+    getDataRef.current(newValue);
+    timerRef.current = setInterval(() => getDataRef.current(newValue), 10000);
   }
 
   const formatPostCode = (myPlz: number) => {
@@ -72,80 +80,109 @@ export default function Main() {
       navigate('/');
       return;
     }
-    //console.log(newValue); 
-    if (!!controller) {
-      controller.abort();
-    }
-    setController(new AbortController());    
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
     const jwtToken = !!GlobalState.jwtToken ? GlobalState.jwtToken : globalJwtTokenState;
     if (newValue === 0 || newValue === 2) {
-      fetchSearchLocation(jwtToken);
+      void fetchSearchLocation(jwtToken, controller);
     } else {
-      fetchLastMatches(jwtToken);
-    };
+      void fetchLastMatches(jwtToken, controller);
+    }
+  }
+  getDataRef.current = getData;
+
+  const fetchSearchLocation = async (jwtToken: string, controller: AbortController) => {
+    try {
+      const result = await fetchGasStations(navigate, jwtToken, controller, globalUserDataState);
+      if (controller.signal.aborted) return;
+      const myResult = result.filter(value => value?.GasPrices?.length > 0).map(value => {
+        return value;
+      }).map(value => ({
+        location: value.Place + ' ' + value.Brand + ' ' + value.Street + ' ' + value.HouseNumber, e5: value.GasPrices[0].E5,
+        e10: value.GasPrices[0].E10, diesel: value.GasPrices[0].Diesel, date: new Date(Date.parse(value.GasPrices[0].Date)), longitude: value.Longitude, latitude: value.Latitude
+      } as TableDataRow));
+      const myPostcode = formatPostCode(globalUserDataState.PostCode);
+      const myJson = await fetchPriceAvgs(navigate, jwtToken, controller, myPostcode);
+      if (controller.signal.aborted) return;
+      const rowCounty = ({
+        location: myJson.County, e5: Math.round(myJson.CountyAvgE5), e10: Math.round(myJson.CountyAvgE10), diesel: Math.round(myJson.CountyAvgDiesel), date: new Date(), longitude: 0, latitude: 0
+      } as TableDataRow);
+      const rowState = ({
+        location: myJson.State, e5: Math.round(myJson.StateAvgE5), e10: Math.round(myJson.StateAvgE10), diesel: Math.round(myJson.StateAvgDiesel), date: new Date(), longitude: 0, latitude: 0
+      } as TableDataRow);
+      const resultRows = [rowCounty, rowState, ...myResult]
+      setRows(resultRows);
+      setGsValues(myResult);
+    } catch (error) {
+      if (!isAbortError(error)) {
+        console.error(error);
+      }
+    } finally {
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+      }
+    }
   }
 
-  const fetchSearchLocation = async (jwtToken: string) => {
-    const result = await fetchGasStations(navigate, jwtToken, controller, globalUserDataState);
-    const myResult = result.filter(value => value?.GasPrices?.length > 0).map(value => {
-      return value;
-    }).map(value => ({
-      location: value.Place + ' ' + value.Brand + ' ' + value.Street + ' ' + value.HouseNumber, e5: value.GasPrices[0].E5,
-      e10: value.GasPrices[0].E10, diesel: value.GasPrices[0].Diesel, date: new Date(Date.parse(value.GasPrices[0].Date)), longitude: value.Longitude, latitude: value.Latitude
-    } as TableDataRow));
-    const myPostcode = formatPostCode(globalUserDataState.PostCode);
-    const myJson = await fetchPriceAvgs(navigate, jwtToken, controller, myPostcode);
-    const rowCounty = ({
-      location: myJson.County, e5: Math.round(myJson.CountyAvgE5), e10: Math.round(myJson.CountyAvgE10), diesel: Math.round(myJson.CountyAvgDiesel), date: new Date(), longitude: 0, latitude: 0
-    } as TableDataRow);
-    const rowState = ({
-      location: myJson.State, e5: Math.round(myJson.StateAvgE5), e10: Math.round(myJson.StateAvgE10), diesel: Math.round(myJson.StateAvgDiesel), date: new Date(), longitude: 0, latitude: 0
-    } as TableDataRow);
-    const resultRows = [rowCounty, rowState, ...myResult]
-    setRows(resultRows);
-    setGsValues(myResult);
-    setController(null);
-  }
-
-  const fetchLastMatches = async (jwtToken: string) => {
-    const myResult = await fetchUserNotifications(navigate, jwtToken, controller, globalUserUuidState);
-    //console.log(myJson);
-    const result2 = myResult?.map(value => {
-      //console.log(JSON.parse(value?.DataJson));
-      return (JSON.parse(value?.DataJson) as MyDataJson[])?.map(value2 => {
-        //console.log(value2);
-        return {
-          location: value2.Place + ' ' + value2.Brand + ' ' + value2.Street + ' ' + value2.HouseNumber,
-          e5: value2.E5, e10: value2.E10, diesel: value2.Diesel, date: new Date(Date.parse(value2.Timestamp)), longitude: 0, latitude: 0
-        } as TableDataRow;
-      });
-    })?.flat() || [];
-    setRows(result2);
-    //const result     
-    const myPostcode = formatPostCode(globalUserDataState.PostCode);
-    const myJson1 = await fetchTimeSlots(navigate, jwtToken, controller, myPostcode);
-    const timeSlots = [] as TimeSlot[];
-    timeSlots.push(...myJson1.filter(myValue => myValue.AvgDiesel > 10).map(myValue => {
-      const dieselTimeSlot = { x: '00.00', diesel: 0, e10: 0, e5: 0 } as TimeSlot;
-      const myDate = new Date(myValue.StartDate);
-      dieselTimeSlot.x = '' + myDate.getHours() + ':' + (myDate.getMinutes().toString().length < 2 ? myDate.getMinutes().toString().length + '0' : myDate.getMinutes());
-      dieselTimeSlot.diesel = myValue.AvgDiesel / 1000;
-      dieselTimeSlot.e10 = myValue.AvgE10 / 1000;
-      dieselTimeSlot.e5 = myValue.AvgE5 / 1000;
-      return dieselTimeSlot;
-    }));
-    setAvgTimeSlots(timeSlots);
-    //console.log(myJson1);      
-    setController(null);
+  const fetchLastMatches = async (jwtToken: string, controller: AbortController) => {
+    try {
+      const myResult = await fetchUserNotifications(navigate, jwtToken, controller, globalUserUuidState);
+      if (controller.signal.aborted) return;
+      const result2 = myResult?.map(value => {
+        return (JSON.parse(value?.DataJson) as MyDataJson[])?.map(value2 => {
+          return {
+            location: value2.Place + ' ' + value2.Brand + ' ' + value2.Street + ' ' + value2.HouseNumber,
+            e5: value2.E5, e10: value2.E10, diesel: value2.Diesel, date: new Date(Date.parse(value2.Timestamp)), longitude: 0, latitude: 0
+          } as TableDataRow;
+        });
+      })?.flat() || [];
+      setRows(result2);
+      const myPostcode = formatPostCode(globalUserDataState.PostCode);
+      const myJson1 = await fetchTimeSlots(navigate, jwtToken, controller, myPostcode);
+      if (controller.signal.aborted) return;
+      const timeSlots = [] as TimeSlot[];
+      timeSlots.push(...myJson1.filter(myValue => myValue.AvgDiesel > 10).map(myValue => {
+        const dieselTimeSlot = { x: '00.00', diesel: 0, e10: 0, e5: 0 } as TimeSlot;
+        const myDate = new Date(myValue.StartDate);
+        const minutes = myDate.getMinutes().toString().padStart(2, '0');
+        dieselTimeSlot.x = '' + myDate.getHours() + ':' + minutes;
+        dieselTimeSlot.diesel = myValue.AvgDiesel / 1000;
+        dieselTimeSlot.e10 = myValue.AvgE10 / 1000;
+        dieselTimeSlot.e5 = myValue.AvgE5 / 1000;
+        return dieselTimeSlot;
+      }));
+      setAvgTimeSlots(timeSlots);
+    } catch (error) {
+      if (!isAbortError(error)) {
+        console.error(error);
+      }
+    } finally {
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+      }
+    }
   }
 
   // eslint-disable-next-line
   useEffect(() => {
     if (globalJwtTokenState?.length > 10 && globalUserUuidState?.length > 10 && first) {
-      setTimeout(() => handleTabChange({} as unknown as SyntheticEvent, value), 3000);
+      startTimeoutRef.current = setTimeout(() => handleTabChange({} as unknown as SyntheticEvent, value), 3000);
       setFirst(false);
     }
   });
+
+  useEffect(() => {
+    return () => {
+      if (startTimeoutRef.current) {
+        clearTimeout(startTimeoutRef.current);
+      }
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+      }
+      controllerRef.current?.abort();
+    };
+  }, []);
 
   return (<Box sx={{ width: '100%' }}>
     <Tabs value={value} onChange={handleTabChange} centered={true}>

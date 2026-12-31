@@ -33,37 +33,22 @@ export default function Chart(props: ChartProps) {
   const [fuelTypeState, setfuelTypeState] = useAtom(GlobalState.fuelTypeState);
   const [lineColor, setLineColor] = useState('#8884d8');
   const [avgValue, setAvgValue] = useState(0.0);
-  const [timeSlots, setTimeSlots] = useState([] as TimeSlot[]);
 
-  // eslint-disable-next-line
   useEffect(() => {
-    if(props.timeSlots.length > 0 && timeSlots !== props.timeSlots) {    
-      updateChart();            
-      setTimeSlots(props.timeSlots);
-    }    
-  });
-
-  function updateChart() {
     const avg = props.timeSlots.reduce((acc, value) => value[fuelTypeState] + acc, 0) / (props.timeSlots.length || 1);
     if (fuelTypeState === FuelType.E5) {
       setLineColor('#8884d8');
-      setAvgValue(avg);
-      setGsValues(props.timeSlots.map(myValue => ({ timestamp: myValue.x, price: myValue.e5 - avg } as GsPoint)))
     } else if (fuelTypeState === FuelType.E10) {
       setLineColor('#82ca9d');
-      setAvgValue(avg);
-      setGsValues(props.timeSlots.map(myValue => ({ timestamp: myValue.x, price: myValue.e10 - avg } as GsPoint)))
     } else {
       setLineColor('#82caff');
-      setAvgValue(avg);
-      setGsValues(props.timeSlots.map(myValue => ({ timestamp: myValue.x, price: myValue.diesel - avg } as GsPoint)))
     }
-  }
+    setAvgValue(avg);
+    setGsValues(props.timeSlots.map(myValue => ({ timestamp: myValue.x, price: myValue[fuelTypeState] - avg } as GsPoint)));
+  }, [props.timeSlots, fuelTypeState]);
 
   const handleChange = (event: React.ChangeEvent<HTMLInputElement>) => {    
     setfuelTypeState(((event.target as HTMLInputElement).value) as FuelType);
-    setTimeSlots([]);
-    updateChart();    
   };
   return (<div>
     <ResponsiveContainer width="100%" height={300}>
